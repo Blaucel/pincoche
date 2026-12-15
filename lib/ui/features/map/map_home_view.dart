@@ -1,0 +1,1233 @@
+import 'dart:async';
+import 'dart:math';
+
+import 'package:flutter/foundation.dart';
+import 'package:intl/intl.dart';
+import 'package:maplibre_gl/maplibre_gl.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../../core/config/app_config.dart';
+import '../../../core/utils/geo_utils.dart';
+import '../../../data/services/tracking_storage_service.dart';
+import '../../../domain/models/parking_location.dart';
+import '../../../domain/models/user_avatar.dart';
+import '../../../domain/models/vehicle.dart';
+import '../../../domain/models/walking_route.dart';
+import '../../../features/tracking/background_tracking_service.dart';
+import '../../core/widgets/user_avatar_picker_dialog.dart';
+import 'history_bottom_sheet.dart';
+import 'location_disclosure_dialog.dart';
+import 'map_marker_painter.dart';
+import 'map_view_model.dart';
+import 'parking_disambiguation_sheet.dart';
+import 'vehicle_bottom_card.dart';
+import 'walking_steps_sheet.dart';
+import 'widgets/active_route_card.dart';
+import 'widgets/gps_tester_card.dart';
+import 'widgets/map_drawer.dart';
+import 'widgets/map_top_bar.dart';
+import 'widgets/user_account_sheet.dart';
+
+/// Pantalla principal centrada en el mapa open-source (MapLibre + OpenStreetMap).
+class MapHomeView extends StatefulWidget {
+  const MapHomeView({
+    super.key,
+    required this.viewModel,
+    required this.storage,
+    required this.trackingService,
+    required this.userDisplayName,
+    required this.activeGroupName,
+    required this.userAvatar,
+    this.userGooglePhotoUrl,
+    required this.appVersion,
+    required this.onUpdateUserAvatar,
+    required this.onOpenGroupManagement,
+    required this.onScanQr,
+    required this.onSignOut,
+  });
+
+  final MapViewModel viewModel;
+  final TrackingStorageService storage;
+  final BackgroundTrackingService trackingService;
+  final String userDisplayName;
+  final String activeGroupName;
+  final UserAvatarPreference userAvatar;
+  final String? userGooglePhotoUrl;
+  final String appVersion;
+  final ValueChanged<UserAvatarPreference> onUpdateUserAvatar;
+  final VoidCallback onOpenGroupManagement;
+  final VoidCallback onScanQr;
+  final VoidCallback onSignOut;
+
+  @override
+  State<MapHomeView> createState() => _MapHomeViewState();
+}
+
+class _MapHomeViewState extends State<MapHomeView> with WidgetsBindingObserver {
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
+  MapLibreMapController? _mapController;
+  bool _styleLoaded = false;
+  bool _hasCenteredInitially = false;
+  bool _isSyncingMap = false;
+  bool _syncRequestedAgain = false;
+  bool _isPickingLocation = false;
+  Vehicle? _pickingForVehicle;
+  LatLng? _pickedMapCenter;
+  int _cameraMoveSeq = 0;
+  final Set<String> _registeredMarkerImages = {};
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    widget.viewModel.addListener(_onViewModelChanged);
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => unawaited(_maybeShowDisclosure()),
+    );
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _mapController?.onSymbolTapped.remove(_onSymbolTapped);
+    widget.viewModel.removeListener(_onViewModelChanged);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(widget.viewModel.onAppResumed());
+    }
+  }
+
+  Future<void> _maybeShowDisclosure() async {
+    if (kIsWeb || widget.viewModel.isDemoMode) return;
+    final accepted = await widget.storage.isDisclosureAccepted();
+    if (!accepted && !widget.viewModel.hasLocationPermission && mounted) {
+      await _requestLocationPermissions();
+    }
+  }
+
+  Future<void> _requestLocationPermissions() async {
+    final granted =
+        await LocationDisclosureDialog.showAndRequestPermissions(context);
+    await widget.storage.setDisclosureAccepted(true);
+    await widget.viewModel.refreshPermissionState();
+    if (granted) {
+      await widget.trackingService.startIfPermitted();
+      await widget.viewModel.enableLiveGpsTesting();
+    }
+  }
+
+  void _showToast(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(msg),
+          behavior: SnackBarBehavior.floating,
+          margin: const EdgeInsets.fromLTRB(12, 0, 12, 174),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+        ),
+      );
+  }
+
+  void _onViewModelChanged() {
+    if (_isPickingLocation &&
+        _pickingForVehicle != null &&
+        !widget.viewModel.vehicles.any((v) => v.id == _pickingForVehicle!.id)) {
+      setState(() {
+        _isPickingLocation = false;
+        _pickingForVehicle = null;
+        _pickedMapCenter = null;
+      });
+    }
+    if (_styleLoaded) {
+      unawaited(_syncMapAnnotations());
+    }
+    if (_mapController != null) {
+      final bounds = widget.viewModel.consumePendingCameraBounds();
+      if (bounds != null) {
+        _hasCenteredInitially = true;
+        unawaited(_fitCameraBounds(bounds));
+      } else {
+        final target = widget.viewModel.consumePendingCameraTarget();
+        if (target != null) {
+          _hasCenteredInitially = true;
+          unawaited(
+            _moveCameraTo(LatLng(target.lat, target.lon), zoom: 16.8),
+          );
+        }
+      }
+    }
+    final msg = widget.viewModel.consumeStatusMessage();
+    if (msg != null) {
+      _showToast(msg);
+    }
+  }
+
+  Future<void> _syncMapAnnotations() async {
+    final controller = _mapController;
+    if (controller == null || !_styleLoaded) return;
+    if (_isSyncingMap) {
+      _syncRequestedAgain = true;
+      return;
+    }
+
+    _isSyncingMap = true;
+    try {
+      final pos = widget.viewModel.myPosition;
+      final isPaused = widget.viewModel.isPaused;
+
+      if (pos != null && !isPaused) {
+        try {
+          await controller.updateManualLocation(
+            ManualLocationUpdate(
+              target: LatLng(pos.latitude, pos.longitude),
+              horizontalAccuracy: pos.accuracy,
+              speed: pos.speed,
+              bearing: pos.heading,
+              timestamp: pos.timestamp,
+            ),
+          );
+        } catch (_) {}
+      }
+
+      await controller.clearLines();
+      await controller.clearCircles();
+      await controller.clearSymbols();
+
+      final activeRoute = widget.viewModel.activeRoute;
+      if (activeRoute != null && activeRoute.points.length >= 2) {
+        final geometry = activeRoute.points
+            .map((p) => LatLng(p.latitude, p.longitude))
+            .toList();
+        await controller.addLine(
+          LineOptions(
+            geometry: geometry,
+            lineColor: '#FFFFFF',
+            lineWidth: 8.5,
+            lineOpacity: 0.9,
+            lineGapWidth: 0.0,
+            lineOffset: 0.0,
+            lineBlur: 0.0,
+            lineJoin: 'round',
+          ),
+        );
+        await controller.addLine(
+          LineOptions(
+            geometry: geometry,
+            lineColor: activeRoute.isFallbackStraightLine
+                ? '#2563EB'
+                : '#0F766E',
+            lineWidth: 5.0,
+            lineOpacity: activeRoute.isFallbackStraightLine ? 0.75 : 0.95,
+            lineGapWidth: 0.0,
+            lineOffset: 0.0,
+            lineBlur: 0.0,
+            lineJoin: 'round',
+          ),
+        );
+        if (pos == null || isPaused) {
+          await controller.addCircle(
+            _circleOptions(
+              geometry: LatLng(
+                activeRoute.origin.latitude,
+                activeRoute.origin.longitude,
+              ),
+              radius: 7,
+              color: '#2563EB',
+              opacity: 0.95,
+              strokeWidth: 2,
+            ),
+          );
+        }
+      }
+
+      if (pos != null && !isPaused) {
+        await controller.addCircle(
+          _circleOptions(
+            geometry: LatLng(pos.latitude, pos.longitude),
+            radius: 18,
+            color: '#3B82F6',
+            opacity: 0.20,
+          ),
+        );
+        await controller.addCircle(
+          _circleOptions(
+            geometry: LatLng(pos.latitude, pos.longitude),
+            radius: 8,
+            color: '#2563EB',
+            opacity: 0.95,
+            strokeWidth: 2.5,
+          ),
+        );
+      }
+
+      final selectedId = widget.viewModel.selectedVehicle?.id;
+      final orderedVehicles = [
+        ...widget.viewModel.vehicles.where((v) => v.id != selectedId),
+        ...widget.viewModel.vehicles.where((v) => v.id == selectedId),
+      ];
+      for (final vehicle in orderedVehicles) {
+        final history =
+            widget.viewModel.parkingsByVehicle[vehicle.id] ?? const [];
+        if (history.isEmpty) continue;
+
+        final isSelected = vehicle.id == selectedId;
+        for (var i = 0; i < history.length; i++) {
+          if (i > 0 && (!isSelected || !widget.viewModel.showHistoryPins)) {
+            continue;
+          }
+          final loc = history[i];
+          final isLatest = i == 0;
+          if (isLatest) {
+            final imageKey =
+                'pin_${vehicle.colorHex}_${vehicle.iconKey}_${isSelected ? 'sel' : 'norm'}';
+            var imageReady = _registeredMarkerImages.contains(imageKey);
+            if (!imageReady) {
+              try {
+                final bytes = await MapMarkerPainter.renderVehiclePin(
+                  color: GeoUtils.parseColorHex(vehicle.colorHex),
+                  icon: GeoUtils.vehicleIconData(vehicle.iconKey),
+                  isSelected: isSelected,
+                );
+                await controller.addImage(imageKey, bytes);
+                _registeredMarkerImages.add(imageKey);
+                imageReady = true;
+              } catch (_) {
+                imageReady = false;
+              }
+            }
+
+            if (imageReady) {
+              await controller.addSymbol(
+                _symbolOptions(
+                  geometry: LatLng(loc.latitude, loc.longitude),
+                  iconImage: imageKey,
+                  iconSize: 0.55,
+                  textField: vehicle.name,
+                  textSize: isSelected ? 12 : 11,
+                  textOffset: const Offset(0, 2.0),
+                  zIndex: isSelected ? 2 : 1,
+                ),
+                {'vehicleId': vehicle.id},
+              );
+            } else {
+              await controller.addCircle(
+                _circleOptions(
+                  geometry: LatLng(loc.latitude, loc.longitude),
+                  radius: isSelected ? 12 : 9,
+                  color: vehicle.colorHex,
+                  opacity: 0.95,
+                  strokeWidth: 3,
+                ),
+              );
+              await controller.addSymbol(
+                _symbolOptions(
+                  geometry: LatLng(loc.latitude, loc.longitude),
+                  textField: vehicle.name,
+                  textSize: 12,
+                  textOffset: const Offset(0, 1.5),
+                  zIndex: isSelected ? 2 : 1,
+                ),
+                {'vehicleId': vehicle.id},
+              );
+            }
+          } else {
+            await controller.addCircle(
+              _circleOptions(
+                geometry: LatLng(loc.latitude, loc.longitude),
+                radius: 6,
+                color: vehicle.colorHex,
+                opacity: 0.45,
+                strokeWidth: 1.5,
+              ),
+            );
+            await controller.addSymbol(
+              _symbolOptions(
+                geometry: LatLng(loc.latitude, loc.longitude),
+                textField: '#${i + 1}',
+                textSize: 10,
+                textOffset: const Offset(0, 1.5),
+              ),
+            );
+          }
+        }
+      }
+
+      final pendingConf = widget.viewModel.pendingConfirmation;
+      if (pendingConf != null) {
+        final pendingLatLng = LatLng(
+          pendingConf.latitude,
+          pendingConf.longitude,
+        );
+        await controller.addCircle(
+          _circleOptions(
+            geometry: pendingLatLng,
+            radius: 20,
+            color: '#F59E0B',
+            opacity: 0.25,
+          ),
+        );
+        await controller.addCircle(
+          _circleOptions(
+            geometry: pendingLatLng,
+            radius: 10,
+            color: '#D97706',
+            opacity: 0.95,
+            strokeWidth: 2.5,
+          ),
+        );
+        await controller.addSymbol(
+          _symbolOptions(
+            geometry: pendingLatLng,
+            textField: '¿Aparcado aquí?',
+            textSize: 12,
+            textOffset: const Offset(0, 1.8),
+            zIndex: 4,
+          ),
+        );
+      }
+
+      if (!_hasCenteredInitially &&
+          (widget.viewModel.initialUserLocation != null ||
+              widget.viewModel.selectedLatestParking != null)) {
+        _hasCenteredInitially = true;
+        await _centerOnSelectedOrSelf();
+      }
+    } finally {
+      _isSyncingMap = false;
+      if (_syncRequestedAgain) {
+        _syncRequestedAgain = false;
+        unawaited(_syncMapAnnotations());
+      }
+    }
+  }
+
+  Future<void> _moveCameraTo(LatLng target, {double zoom = 16.8}) async {
+    final controller = _mapController;
+    if (controller == null) return;
+    final seq = ++_cameraMoveSeq;
+    final update = CameraUpdate.newLatLngZoom(target, zoom);
+    try {
+      final completed = await controller.easeCamera(
+        update,
+        duration: const Duration(milliseconds: 550),
+      );
+      if (seq != _cameraMoveSeq) return;
+      if (completed != true) {
+        await controller.moveCamera(update);
+      }
+    } catch (_) {
+      if (seq != _cameraMoveSeq) return;
+      try {
+        await controller.moveCamera(update);
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _fitCameraBounds(
+    ({double minLat, double minLon, double maxLat, double maxLon}) bounds,
+  ) async {
+    final controller = _mapController;
+    if (controller == null) return;
+    final seq = ++_cameraMoveSeq;
+    var minLat = bounds.minLat.clamp(-85.0, 85.0);
+    var maxLat = bounds.maxLat.clamp(-85.0, 85.0);
+    var minLon = bounds.minLon.clamp(-180.0, 180.0);
+    var maxLon = bounds.maxLon.clamp(-180.0, 180.0);
+    if ((maxLat - minLat) < 0.0002) {
+      minLat -= 0.0005;
+      maxLat += 0.0005;
+    }
+    if ((maxLon - minLon) < 0.0002) {
+      minLon -= 0.0005;
+      maxLon += 0.0005;
+    }
+    final update = CameraUpdate.newLatLngBounds(
+      LatLngBounds(
+        southwest: LatLng(minLat, minLon),
+        northeast: LatLng(maxLat, maxLon),
+      ),
+      left: 48,
+      top: 120,
+      right: 48,
+      bottom: 260,
+    );
+    try {
+      final completed = await controller.easeCamera(
+        update,
+        duration: const Duration(milliseconds: 600),
+      );
+      if (seq != _cameraMoveSeq) return;
+      if (completed != true) {
+        await controller.moveCamera(update);
+      }
+    } catch (_) {
+      if (seq != _cameraMoveSeq) return;
+      try {
+        await controller.moveCamera(update);
+      } catch (_) {}
+    }
+  }
+
+  CircleOptions _circleOptions({
+    required LatLng geometry,
+    required double radius,
+    required String color,
+    double opacity = 0.95,
+    double strokeWidth = 0.0,
+    String strokeColor = '#FFFFFF',
+  }) {
+    return CircleOptions(
+      geometry: geometry,
+      circleRadius: radius,
+      circleColor: color,
+      circleOpacity: opacity,
+      circleBlur: 0.0,
+      circleStrokeWidth: strokeWidth,
+      circleStrokeColor: strokeColor,
+      circleStrokeOpacity: strokeWidth > 0 ? 1.0 : 0.0,
+    );
+  }
+
+  SymbolOptions _symbolOptions({
+    required LatLng geometry,
+    required String textField,
+    required double textSize,
+    required Offset textOffset,
+    String? iconImage,
+    double iconSize = 1.0,
+    int zIndex = 0,
+  }) {
+    return SymbolOptions(
+      geometry: geometry,
+      iconImage: iconImage,
+      iconSize: iconSize,
+      iconRotate: 0.0,
+      iconOffset: Offset.zero,
+      iconAnchor: 'center',
+      iconOpacity: 1.0,
+      iconColor: '#000000',
+      iconHaloColor: '#000000',
+      iconHaloWidth: 0.0,
+      iconHaloBlur: 0.0,
+      textField: textField,
+      textSize: textSize,
+      textMaxWidth: 10.0,
+      textLetterSpacing: 0.0,
+      textJustify: 'center',
+      textAnchor: 'center',
+      textRotate: 0.0,
+      textTransform: 'none',
+      textOffset: textOffset,
+      textOpacity: 1.0,
+      textColor: '#0F172A',
+      textHaloColor: '#FFFFFF',
+      textHaloWidth: 1.5,
+      textHaloBlur: 0.0,
+      zIndex: zIndex,
+    );
+  }
+
+  void _openWalkingStepsSheet(WalkingRoute route) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    unawaited(
+      showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        builder: (_) => WalkingStepsSheet(
+          route: route,
+          onFocusPoint: (pt) => unawaited(
+            _moveCameraTo(LatLng(pt.latitude, pt.longitude), zoom: 17.5),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _onSymbolTapped(Symbol symbol) {
+    final vehicleId = symbol.data?['vehicleId'] as String?;
+    if (vehicleId == null) return;
+    for (final v in widget.viewModel.vehicles) {
+      if (v.id == vehicleId) {
+        unawaited(widget.viewModel.selectVehicle(v));
+        return;
+      }
+    }
+  }
+
+  Future<void> _centerOnSelectedOrSelf() async {
+    final userLoc = widget.viewModel.initialUserLocation;
+    if (userLoc != null) {
+      await _moveCameraTo(
+        LatLng(userLoc.latitude, userLoc.longitude),
+        zoom: 16.0,
+      );
+      return;
+    }
+    final latest = widget.viewModel.selectedLatestParking;
+    if (latest != null) {
+      await _moveCameraTo(
+        LatLng(latest.latitude, latest.longitude),
+        zoom: 16.0,
+      );
+    }
+  }
+
+  Future<void> _centerOnMyLocation() async {
+    if (!widget.viewModel.isListeningRealGps) {
+      await widget.viewModel.enableLiveGpsTesting();
+    } else {
+      await widget.viewModel.refreshPermissionState();
+    }
+    if (_styleLoaded) {
+      unawaited(_syncMapAnnotations());
+    }
+    final pos = widget.viewModel.myPosition;
+    if (pos != null) {
+      await _moveCameraTo(LatLng(pos.latitude, pos.longitude), zoom: 17.0);
+    }
+  }
+
+  Future<void> _focusLocation(ParkingLocation loc) async {
+    await _moveCameraTo(LatLng(loc.latitude, loc.longitude), zoom: 17.0);
+  }
+
+  void _openHistorySheet(Vehicle vehicle) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    unawaited(
+      showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        builder: (_) => HistoryBottomSheet(
+          vehicle: vehicle,
+          history: widget.viewModel.selectedHistory,
+          debugLogs: widget.viewModel.debugLogs,
+          onFocusLocation: _focusLocation,
+          onClearLogs: widget.viewModel.clearLogs,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openManualParkOptions(
+    Vehicle vehicle, {
+    required bool confirmOverwriteIfGps,
+  }) async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                child: Text(
+                  'Fijar ubicación de ${vehicle.name}',
+                  style: Theme.of(sheetContext).textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.my_location_rounded),
+                title: const Text('Usar mi ubicación GPS actual'),
+                subtitle: const Text('Guarda el punto donde te encuentras ahora'),
+                onTap: () => Navigator.of(sheetContext).pop('gps'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.touch_app_rounded),
+                title: const Text('Elegir punto en el mapa'),
+                subtitle: const Text(
+                  'Mueve el marcador hasta el lugar donde aparcó',
+                ),
+                onTap: () => Navigator.of(sheetContext).pop('map'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted || choice == null) return;
+    if (choice == 'map') {
+      _startMapLocationPicker(vehicle);
+      return;
+    }
+
+    if (confirmOverwriteIfGps) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Guardar ubicación manualmente'),
+          content: Text(
+            '¿Quieres sustituir el último aparcamiento de ${vehicle.name} '
+            'por tu ubicación GPS actual?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Guardar aquí'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+    await widget.viewModel.parkSelectedVehicleHere();
+  }
+
+  void _startMapLocationPicker(Vehicle vehicle) {
+    final camTarget = _mapController?.cameraPosition?.target;
+    final latest = widget.viewModel.selectedLatestParking;
+    final userLoc = widget.viewModel.initialUserLocation;
+    final initialCenter =
+        camTarget ??
+        (latest != null
+            ? LatLng(latest.latitude, latest.longitude)
+            : (userLoc != null
+                  ? LatLng(userLoc.latitude, userLoc.longitude)
+                  : const LatLng(40.4168, -3.7038)));
+    setState(() {
+      _isPickingLocation = true;
+      _pickingForVehicle = vehicle;
+      _pickedMapCenter = initialCenter;
+    });
+  }
+
+  Future<void> _confirmPickedMapLocation() async {
+    final vehicle = _pickingForVehicle ?? widget.viewModel.selectedVehicle;
+    final target = _mapController?.cameraPosition?.target ?? _pickedMapCenter;
+    setState(() {
+      _isPickingLocation = false;
+      _pickingForVehicle = null;
+      _pickedMapCenter = null;
+    });
+    if (vehicle == null || target == null) return;
+    await widget.viewModel.selectVehicle(vehicle, focusOnMap: false);
+    await widget.viewModel.parkSelectedVehicleAt(
+      latitude: target.latitude,
+      longitude: target.longitude,
+    );
+  }
+
+  Future<void> _handleMapLongPress(LatLng coords) async {
+    if (_isPickingLocation || !mounted) return;
+    final vehicle = widget.viewModel.selectedVehicle;
+    if (vehicle == null) return;
+
+    final addressFuture = widget.viewModel.lookupAddressLabel(
+      coords.latitude,
+      coords.longitude,
+    );
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text('¿Situar ${vehicle.name} aquí?'),
+        content: FutureBuilder<String?>(
+          future: addressFuture,
+          builder: (context, snapshot) {
+            final coordText =
+                '${coords.latitude.toStringAsFixed(5)}, ${coords.longitude.toStringAsFixed(5)}';
+            if (snapshot.connectionState == ConnectionState.waiting) {
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Se guardará este punto del mapa ($coordText).'),
+                  const SizedBox(height: 8),
+                  const LinearProgressIndicator(minHeight: 2),
+                ],
+              );
+            }
+            final addr = snapshot.data;
+            return Text(
+              addr != null && addr.isNotEmpty
+                  ? 'Se guardará el aparcamiento cerca de $addr.'
+                  : 'Se guardará este punto del mapa ($coordText).',
+            );
+          },
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Guardar aquí'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) {
+      final resolvedAddress = await addressFuture;
+      await widget.viewModel.parkSelectedVehicleAt(
+        latitude: coords.latitude,
+        longitude: coords.longitude,
+        addressLabel: resolvedAddress,
+      );
+    }
+  }
+
+  void _openUserSheet() {
+    FocusManager.instance.primaryFocus?.unfocus();
+    unawaited(
+      showModalBottomSheet<void>(
+        context: context,
+        builder: (_) => UserAccountSheet(
+          userDisplayName: widget.userDisplayName,
+          activeGroupName: widget.activeGroupName,
+          isDemoMode: widget.viewModel.isDemoMode,
+          userAvatar: widget.userAvatar,
+          userGooglePhotoUrl: widget.userGooglePhotoUrl,
+          onCustomizeAvatar: () => unawaited(_openAvatarPicker()),
+          onOpenGroupManagement: widget.onOpenGroupManagement,
+          onScanQr: widget.onScanQr,
+          onSignOut: widget.onSignOut,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openAvatarPicker() async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    final updated = await showDialog<UserAvatarPreference>(
+      context: context,
+      builder: (_) => UserAvatarPickerDialog(
+        initialPreference: widget.userAvatar,
+        displayName: widget.userDisplayName,
+        googlePhotoUrl: widget.userGooglePhotoUrl,
+      ),
+    );
+    if (updated != null && mounted) {
+      widget.onUpdateUserAvatar(updated);
+    }
+  }
+
+  String _formatParkedTime(DateTime parkedAt) {
+    final diff = DateTime.now().difference(parkedAt.toLocal());
+    if (diff.inMinutes < 1) return 'Hace un momento';
+    if (diff.inMinutes < 60) return 'Hace ${diff.inMinutes} min';
+    if (diff.inHours < 24) return 'Hace ${diff.inHours} h';
+    return DateFormat('dd/MM HH:mm').format(parkedAt.toLocal());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final allowTester = kDebugMode || widget.viewModel.isDemoMode;
+
+    return ListenableBuilder(
+      listenable: widget.viewModel,
+      builder: (context, _) {
+        final selected = widget.viewModel.selectedVehicle;
+        final latest = widget.viewModel.selectedLatestParking;
+        final distance = widget.viewModel.distanceToSelectedVehicleMeters;
+        final userLoc = widget.viewModel.initialUserLocation;
+        final initialTarget = userLoc != null
+            ? LatLng(userLoc.latitude, userLoc.longitude)
+            : (latest != null
+                  ? LatLng(latest.latitude, latest.longitude)
+                  : const LatLng(40.4168, -3.7038));
+        final initialZoom =
+            userLoc != null ? 16.0 : (latest != null ? 15.5 : 6.0);
+
+        return Scaffold(
+          key: _scaffoldKey,
+          drawer: MapDrawer(
+            activeGroupName: widget.activeGroupName,
+            selectedVehicle: selected,
+            showHistoryPins: widget.viewModel.showHistoryPins,
+            isPaused: widget.viewModel.isPaused,
+            isListeningRealGps: widget.viewModel.isListeningRealGps,
+            showGpsTesterOption: allowTester,
+            showGpsTester: widget.viewModel.showGpsTester,
+            appVersion: widget.appVersion,
+            hasBackgroundPermission: widget.viewModel.hasBackgroundPermission,
+            isIgnoringBatteryOptimizations:
+                widget.viewModel.isIgnoringBatteryOptimizations,
+            isDemoMode: widget.viewModel.isDemoMode,
+            onToggleHistoryPins: () {
+              widget.viewModel.toggleShowHistoryPins();
+              unawaited(_syncMapAnnotations());
+            },
+            onOpenHistory: () {
+              if (selected != null) _openHistorySheet(selected);
+            },
+            onRefreshParkings: () => unawaited(widget.viewModel.refreshParkings()),
+            onTogglePrivacyPause: () =>
+                unawaited(widget.viewModel.togglePrivacyPause()),
+            onRequestOrEnableGps: () {
+              if (!kIsWeb && !widget.viewModel.isDemoMode) {
+                unawaited(_requestLocationPermissions());
+              } else {
+                unawaited(widget.viewModel.enableLiveGpsTesting());
+              }
+            },
+            onRequestBatteryOptimization: () => unawaited(
+              widget.viewModel.requestDisableBatteryOptimization(),
+            ),
+            onToggleGpsTester: widget.viewModel.toggleGpsTester,
+            onOpenGroupManagement: widget.onOpenGroupManagement,
+            onScanQr: widget.onScanQr,
+          ),
+          body: Stack(
+            children: [
+              MapLibreMap(
+                initialCameraPosition: CameraPosition(
+                  target: initialTarget,
+                  zoom: initialZoom,
+                ),
+                styleString: AppConfig.mapStyleUrl,
+                trackCameraPosition: true,
+                onCameraIdle: () {
+                  if (_isPickingLocation &&
+                      _mapController?.cameraPosition != null) {
+                    setState(() {
+                      _pickedMapCenter = _mapController!.cameraPosition!.target;
+                    });
+                  }
+                },
+                onMapLongClick: (_, coords) =>
+                    unawaited(_handleMapLongPress(coords)),
+                annotationOrder: const [
+                  AnnotationType.fill,
+                  AnnotationType.line,
+                  AnnotationType.circle,
+                  AnnotationType.symbol,
+                ],
+                locationSource: const ManualLocationSource(),
+                myLocationEnabled: !widget.viewModel.isPaused,
+                myLocationTrackingMode: MyLocationTrackingMode.none,
+                compassEnabled: true,
+                compassViewPosition: CompassViewPosition.topRight,
+                compassViewMargins:
+                    kIsWeb ? null : const Point<double>(12, 76),
+                attributionEnabled: true,
+                attributionButtonPosition:
+                    AttributionButtonPosition.bottomRight,
+                attributionButtonMargins:
+                    kIsWeb ? null : const Point<double>(12, 6),
+                onMapCreated: (controller) {
+                  _mapController = controller;
+                  controller.onSymbolTapped.add(_onSymbolTapped);
+                  final bounds = widget.viewModel.consumePendingCameraBounds();
+                  if (bounds != null) {
+                    _hasCenteredInitially = true;
+                    unawaited(_fitCameraBounds(bounds));
+                  } else {
+                    final target =
+                        widget.viewModel.consumePendingCameraTarget();
+                    if (target != null) {
+                      _hasCenteredInitially = true;
+                      unawaited(
+                        _moveCameraTo(
+                          LatLng(target.lat, target.lon),
+                          zoom: 16.8,
+                        ),
+                      );
+                    }
+                  }
+                },
+                onStyleLoadedCallback: () async {
+                  _styleLoaded = true;
+                  _registeredMarkerImages.clear();
+                  try {
+                    await _mapController?.setSymbolIconAllowOverlap(true);
+                    await _mapController?.setSymbolTextAllowOverlap(true);
+                    if (kIsWeb && _mapController?.symbolManager != null) {
+                      for (final layerId
+                          in _mapController!.symbolManager!.layerIds) {
+                        await _mapController!.setLayerProperties(
+                          layerId,
+                          SymbolLayerProperties(
+                            iconSize: [Expressions.get, 'iconSize'],
+                            iconImage: [Expressions.get, 'iconImage'],
+                            iconRotate: [Expressions.get, 'iconRotate'],
+                            iconOffset: [Expressions.get, 'iconOffset'],
+                            iconAnchor: [Expressions.get, 'iconAnchor'],
+                            iconOpacity: [Expressions.get, 'iconOpacity'],
+                            iconColor: [Expressions.get, 'iconColor'],
+                            iconHaloColor: [Expressions.get, 'iconHaloColor'],
+                            iconHaloWidth: [Expressions.get, 'iconHaloWidth'],
+                            iconHaloBlur: [Expressions.get, 'iconHaloBlur'],
+                            textFont: const ['Noto Sans Regular'],
+                            textField: [Expressions.get, 'textField'],
+                            textSize: [Expressions.get, 'textSize'],
+                            textMaxWidth: [Expressions.get, 'textMaxWidth'],
+                            textLetterSpacing: [
+                              Expressions.get,
+                              'textLetterSpacing',
+                            ],
+                            textJustify: [Expressions.get, 'textJustify'],
+                            textAnchor: [Expressions.get, 'textAnchor'],
+                            textRotate: [Expressions.get, 'textRotate'],
+                            textTransform: [Expressions.get, 'textTransform'],
+                            textOffset: [Expressions.get, 'textOffset'],
+                            textOpacity: [Expressions.get, 'textOpacity'],
+                            textColor: [Expressions.get, 'textColor'],
+                            textHaloColor: [Expressions.get, 'textHaloColor'],
+                            textHaloWidth: [Expressions.get, 'textHaloWidth'],
+                            textHaloBlur: [Expressions.get, 'textHaloBlur'],
+                            symbolSortKey: [Expressions.get, 'zIndex'],
+                            iconAllowOverlap: true,
+                            iconIgnorePlacement: false,
+                            textAllowOverlap: true,
+                            textIgnorePlacement: false,
+                          ),
+                        );
+                      }
+                    }
+                  } catch (_) {}
+                  unawaited(_syncMapAnnotations());
+                },
+              ),
+              if (_isPickingLocation)
+                IgnorePointer(
+                  child: Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Transform.translate(
+                          offset: const Offset(0, -18),
+                          child: Icon(
+                            Icons.location_on_rounded,
+                            size: 46,
+                            color: colors.primary,
+                          ),
+                        ),
+                        Container(
+                          width: 10,
+                          height: 10,
+                          decoration: BoxDecoration(
+                            color: colors.primary,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: Colors.white, width: 2),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              SafeArea(
+                child: Column(
+                  children: [
+                    MapTopBar(
+                      vehicles: widget.viewModel.vehicles,
+                      selectedVehicle: selected,
+                      isListeningRealGps: widget.viewModel.isListeningRealGps,
+                      userAvatar: widget.userAvatar,
+                      userDisplayName: widget.userDisplayName,
+                      userGooglePhotoUrl: widget.userGooglePhotoUrl,
+                      onOpenDrawer: () {
+                        FocusManager.instance.primaryFocus?.unfocus();
+                        _scaffoldKey.currentState?.openDrawer();
+                      },
+                      onSelectVehicle: (v) =>
+                          unawaited(widget.viewModel.selectVehicle(v)),
+                      onCenterMyLocation: () => unawaited(_centerOnMyLocation()),
+                      onOpenUserSheet: _openUserSheet,
+                    ),
+                    if (widget.viewModel.isPaused)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Chip(
+                          avatar: Icon(
+                            Icons.visibility_off_rounded,
+                            size: 16,
+                            color: colors.error,
+                          ),
+                          label: const Text('De viaje · GPS pausado'),
+                          backgroundColor: colors.errorContainer,
+                        ),
+                      ),
+                    if (allowTester && widget.viewModel.showGpsTester)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                        child: GpsTesterCard(
+                          detectorState: widget.viewModel.detectorState,
+                          position: widget.viewModel.myPosition,
+                          currentSpeedKmh: widget.viewModel.currentSpeedKmh,
+                          isListeningRealGps:
+                              widget.viewModel.isListeningRealGps,
+                          isSimulatingDrive: widget.viewModel.isSimulatingDrive,
+                          isDemoMode: widget.viewModel.isDemoMode,
+                          onClose: widget.viewModel.toggleGpsTester,
+                          onToggleRealGps: () => unawaited(
+                            widget.viewModel.isListeningRealGps
+                                ? widget.viewModel.stopLiveGpsTesting()
+                                : widget.viewModel.enableLiveGpsTesting(),
+                          ),
+                          onSimulateDrive: () =>
+                              unawaited(widget.viewModel.runSimulatedDriveDemo()),
+                          onSimulateMultiVehicle: () => unawaited(
+                            widget.viewModel.triggerDemoMultiVehiclePrompt(),
+                          ),
+                        ),
+                      ),
+                    const Spacer(),
+                    if (widget.viewModel.pendingConfirmation != null)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        child: ParkingDisambiguationBanner(
+                          confirmation: widget.viewModel.pendingConfirmation!,
+                          onSelectVehicle:
+                              widget.viewModel.resolvePendingConfirmation,
+                          onDismiss:
+                              widget.viewModel.dismissPendingConfirmation,
+                        ),
+                      ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 38),
+                      child: _isPickingLocation
+                          ? _MapPickerConfirmCard(
+                              vehicleName:
+                                  (_pickingForVehicle ?? selected)?.name ??
+                                  'tu coche',
+                              center: _pickedMapCenter,
+                              isBusy: widget.viewModel.isBusy,
+                              onCancel: () => setState(() {
+                                _isPickingLocation = false;
+                                _pickingForVehicle = null;
+                                _pickedMapCenter = null;
+                              }),
+                              onConfirm: () =>
+                                  unawaited(_confirmPickedMapLocation()),
+                            )
+                          : (widget.viewModel.activeRoute != null
+                                ? ActiveRouteCard(
+                                    route: widget.viewModel.activeRoute!,
+                                    onClose: widget.viewModel.clearActiveRoute,
+                                    onShowSteps: () => _openWalkingStepsSheet(
+                                      widget.viewModel.activeRoute!,
+                                    ),
+                                    onFocusRoute:
+                                        widget.viewModel.focusActiveRoute,
+                                  )
+                                : VehicleBottomCard(
+                                    selected: selected,
+                                    latest: latest,
+                                    parkedTimeLabel: latest == null
+                                        ? null
+                                        : _formatParkedTime(latest.parkedAt),
+                                    distanceMeters: distance,
+                                    isBusy: widget.viewModel.isBusy,
+                                    isCalculatingRoute:
+                                        widget.viewModel.isCalculatingRoute,
+                                    onFocusVehicle: selected == null
+                                        ? null
+                                        : () => unawaited(
+                                              widget.viewModel
+                                                  .selectVehicle(selected),
+                                            ),
+                                    onOpenHistory: selected == null
+                                        ? null
+                                        : () => _openHistorySheet(selected),
+                                    onManualPark: selected == null
+                                        ? null
+                                        : () => unawaited(
+                                              _openManualParkOptions(
+                                                selected,
+                                                confirmOverwriteIfGps:
+                                                    latest != null,
+                                              ),
+                                            ),
+                                    onStartRoute: widget.viewModel
+                                        .startWalkingRouteToSelectedVehicle,
+                                  )),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _MapPickerConfirmCard extends StatelessWidget {
+  const _MapPickerConfirmCard({
+    required this.vehicleName,
+    required this.center,
+    required this.isBusy,
+    required this.onCancel,
+    required this.onConfirm,
+  });
+
+  final String vehicleName;
+  final LatLng? center;
+  final bool isBusy;
+  final VoidCallback onCancel;
+  final VoidCallback onConfirm;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final coordLabel = center == null
+        ? 'Ajusta la posición bajo el marcador'
+        : '${center!.latitude.toStringAsFixed(5)}, ${center!.longitude.toStringAsFixed(5)}';
+
+    return Card(
+      elevation: 6,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Mueve el mapa para situar a $vehicleName',
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              coordLabel,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: isBusy ? null : onCancel,
+                    child: const Text('Cancelar'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  flex: 2,
+                  child: FilledButton.icon(
+                    onPressed: isBusy ? null : onConfirm,
+                    icon: const Icon(Icons.check_rounded),
+                    label: const Text('Confirmar ubicación aquí'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

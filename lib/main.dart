@@ -1,0 +1,259 @@
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+import 'package:package_info_plus/package_info_plus.dart';
+
+import 'core/config/app_config.dart';
+import 'data/repositories/auth_repository.dart';
+import 'data/repositories/demo_repositories.dart';
+import 'data/repositories/group_repository.dart';
+import 'data/repositories/parking_repository.dart';
+import 'data/services/auth_service.dart';
+import 'data/services/notification_service.dart';
+import 'data/services/supabase_service.dart';
+import 'data/services/tracking_storage_service.dart';
+import 'domain/models/user_avatar.dart';
+import 'features/tracking/background_tracking_service.dart';
+import 'ui/core/theme/app_theme.dart';
+import 'ui/core/widgets/splash_screen.dart';
+import 'ui/features/auth/auth_view_model.dart';
+import 'ui/features/auth/login_view.dart';
+import 'ui/features/group/group_management_view.dart';
+import 'ui/features/group/group_onboarding_view.dart';
+import 'ui/features/group/group_view_model.dart';
+import 'ui/features/group/qr_scanner_view.dart';
+import 'ui/features/map/map_home_view.dart';
+import 'ui/features/map/map_view_model.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await NotificationService.initialize();
+  await SupabaseService.initialize();
+
+  final storage = TrackingStorageService();
+  final trackingService = BackgroundTrackingService(storage: storage);
+  await trackingService.configure();
+
+  runApp(
+    PinCocheApp(
+      storage: storage,
+      trackingService: trackingService,
+    ),
+  );
+}
+
+class PinCocheApp extends StatefulWidget {
+  const PinCocheApp({
+    super.key,
+    required this.storage,
+    required this.trackingService,
+    this.splashDuration = const Duration(milliseconds: 1100),
+  });
+
+  final TrackingStorageService storage;
+  final BackgroundTrackingService trackingService;
+  final Duration splashDuration;
+
+  @override
+  State<PinCocheApp> createState() => _PinCocheAppState();
+}
+
+class _PinCocheAppState extends State<PinCocheApp> {
+  late final AuthViewModel _authViewModel;
+  late final GroupViewModel _groupViewModel;
+  late final MapViewModel _mapViewModel;
+
+  Timer? _splashTimer;
+  bool _showInitialSplash = true;
+  String? _loadedUserId;
+  bool _mapInitializedForUser = false;
+  String _appVersion = AppConfig.defaultVersion;
+  UserAvatarPreference _userAvatar = const UserAvatarPreference();
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.splashDuration > Duration.zero) {
+      _splashTimer = Timer(widget.splashDuration, () {
+        if (mounted) {
+          setState(() => _showInitialSplash = false);
+        }
+      });
+    } else {
+      _showInitialSplash = false;
+    }
+    _authViewModel = AuthViewModel(
+      authRepository: AuthRepository(authService: AuthService()),
+    );
+    final useDemoRepos = AppConfig.demoMode || !AppConfig.isSupabaseConfigured;
+    _groupViewModel = GroupViewModel(
+      groupRepository:
+          useDemoRepos ? DemoGroupRepository() : GroupRepository(),
+    );
+    _mapViewModel = MapViewModel(
+      parkingRepository:
+          useDemoRepos ? DemoParkingRepository() : ParkingRepository(),
+      storage: widget.storage,
+      trackingService: widget.trackingService,
+      isDemoMode: useDemoRepos,
+    );
+
+    _authViewModel.addListener(_onAuthChanged);
+    _groupViewModel.addListener(_onGroupsChanged);
+    unawaited(_loadAppVersion());
+    unawaited(_loadUserAvatar());
+    _onAuthChanged();
+  }
+
+  Future<void> _loadAppVersion() async {
+    try {
+      final info = await PackageInfo.fromPlatform();
+      if (mounted && info.version.isNotEmpty) {
+        setState(() => _appVersion = info.version);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _loadUserAvatar() async {
+    try {
+      final pref = await widget.storage.loadUserAvatar();
+      if (mounted) {
+        setState(() => _userAvatar = pref);
+      }
+    } catch (_) {}
+  }
+
+  void _updateUserAvatar(UserAvatarPreference pref) {
+    setState(() => _userAvatar = pref);
+    unawaited(widget.storage.saveUserAvatar(pref));
+  }
+
+  void _onAuthChanged() {
+    if (!_authViewModel.isSignedIn) {
+      final hadSession = _loadedUserId != null || _mapInitializedForUser;
+      _loadedUserId = null;
+      _mapInitializedForUser = false;
+      if (hadSession) {
+        _userAvatar = const UserAvatarPreference();
+        _groupViewModel.clearSession();
+        unawaited(_mapViewModel.clearSession());
+      }
+      return;
+    }
+
+    final uid = _authViewModel.currentUserId;
+    if (uid == _loadedUserId) return;
+    _loadedUserId = uid;
+    _mapInitializedForUser = false;
+    unawaited(_loadUserAvatar());
+
+    if (_authViewModel.isDemoMode || AppConfig.isSupabaseConfigured) {
+      unawaited(_groupViewModel.loadAll());
+    }
+  }
+
+  void _onGroupsChanged() {
+    if (!_authViewModel.isSignedIn) return;
+    if (_groupViewModel.vehicles.isEmpty) {
+      if (_mapInitializedForUser) {
+        unawaited(_mapViewModel.updateVehicles(const []));
+      }
+      return;
+    }
+    if (!_mapInitializedForUser) {
+      _mapInitializedForUser = true;
+      unawaited(_mapViewModel.initialize(_groupViewModel.vehicles));
+    } else {
+      unawaited(_mapViewModel.updateVehicles(_groupViewModel.vehicles));
+    }
+  }
+
+  @override
+  void dispose() {
+    _splashTimer?.cancel();
+    _authViewModel.removeListener(_onAuthChanged);
+    _groupViewModel.removeListener(_onGroupsChanged);
+    _authViewModel.dispose();
+    _groupViewModel.dispose();
+    _mapViewModel.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: AppConfig.appName,
+      debugShowCheckedModeBanner: false,
+      theme: AppTheme.light(),
+      home: ListenableBuilder(
+        listenable: Listenable.merge([_authViewModel, _groupViewModel]),
+        builder: (context, _) {
+          final Widget child;
+          if (_showInitialSplash ||
+              (_authViewModel.isSignedIn &&
+                  !_groupViewModel.hasLoadedOnce &&
+                  _groupViewModel.isLoading)) {
+            child = const SplashScreen(key: ValueKey('splash'));
+          } else if (!_authViewModel.isSignedIn) {
+            child = LoginView(
+              key: const ValueKey('login'),
+              viewModel: _authViewModel,
+            );
+          } else if (_groupViewModel.groups.isEmpty) {
+            child = GroupOnboardingView(
+              key: const ValueKey('onboarding'),
+              viewModel: _groupViewModel,
+              onSignOut: _authViewModel.signOut,
+            );
+          } else {
+            child = MapHomeView(
+              key: const ValueKey('home'),
+              viewModel: _mapViewModel,
+              storage: widget.storage,
+              trackingService: widget.trackingService,
+              userDisplayName: _authViewModel.userDisplayName,
+              activeGroupName: _groupViewModel.activeGroup?.name ?? 'Familia',
+              userAvatar: _userAvatar,
+              userGooglePhotoUrl: _authViewModel.userGooglePhotoUrl,
+              appVersion: _appVersion,
+              onUpdateUserAvatar: _updateUserAvatar,
+              onOpenGroupManagement: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => GroupManagementView(
+                      viewModel: _groupViewModel,
+                      currentUserId: _authViewModel.currentUserId,
+                      storage: widget.storage,
+                      onBluetoothBindingsChanged: () =>
+                          unawaited(_mapViewModel.refreshParkings()),
+                      onSignOut: () {
+                        Navigator.of(context).popUntil((r) => r.isFirst);
+                        _authViewModel.signOut();
+                      },
+                    ),
+                  ),
+                );
+              },
+              onScanQr: () async {
+                final raw = await Navigator.of(context).push<String>(
+                  MaterialPageRoute<String>(
+                    builder: (_) => const QrScannerView(),
+                  ),
+                );
+                if (raw != null) {
+                  await _groupViewModel.redeemQrPayload(raw);
+                }
+              },
+              onSignOut: _authViewModel.signOut,
+            );
+          }
+
+          return AnimatedSwitcher(
+            duration: const Duration(milliseconds: 300),
+            child: child,
+          );
+        },
+      ),
+    );
+  }
+}
