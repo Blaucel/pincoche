@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/config/app_config.dart';
 import '../../../core/utils/geo_utils.dart';
+import '../../../data/services/log_exporter.dart';
 import '../../../data/services/tracking_storage_service.dart';
 import '../../../domain/models/parking_location.dart';
 import '../../../domain/models/user_avatar.dart';
@@ -293,7 +294,7 @@ class _MapHomeViewState extends State<MapHomeView> with WidgetsBindingObserver {
               try {
                 final bytes = await MapMarkerPainter.renderVehiclePin(
                   color: GeoUtils.parseColorHex(vehicle.colorHex),
-                  icon: GeoUtils.vehicleIconData(vehicle.iconKey),
+                  iconKey: vehicle.iconKey,
                   isSelected: isSelected,
                 );
                 await controller.addImage(imageKey, bytes);
@@ -602,15 +603,40 @@ class _MapHomeViewState extends State<MapHomeView> with WidgetsBindingObserver {
   void _openHistorySheet(Vehicle vehicle) {
     FocusManager.instance.primaryFocus?.unfocus();
     unawaited(
+      widget.viewModel.syncAndLoadRemoteLogs(appVersion: widget.appVersion),
+    );
+    unawaited(
       showModalBottomSheet<void>(
         context: context,
         isScrollControlled: true,
-        builder: (_) => HistoryBottomSheet(
-          vehicle: vehicle,
-          history: widget.viewModel.selectedHistory,
-          debugLogs: widget.viewModel.debugLogs,
-          onFocusLocation: _focusLocation,
-          onClearLogs: widget.viewModel.clearLogs,
+        builder: (_) => ListenableBuilder(
+          listenable: widget.viewModel,
+          builder: (_, _) => HistoryBottomSheet(
+            vehicle: widget.viewModel.selectedVehicle ?? vehicle,
+            history: widget.viewModel.selectedHistory,
+            debugLogs: widget.viewModel.debugLogs,
+            remoteDeviceLogs: widget.viewModel.remoteDeviceLogs,
+            isSyncingLogs: widget.viewModel.isSyncingRemoteLogs,
+            onSyncLogs: widget.viewModel.isDemoMode
+                ? null
+                : () => unawaited(
+                    widget.viewModel.syncAndLoadRemoteLogs(
+                      appVersion: widget.appVersion,
+                    ),
+                  ),
+            onExportLogs: (text, slug) {
+              final now = DateTime.now();
+              String two(int n) => n.toString().padLeft(2, '0');
+              final stamp =
+                  '${now.year}${two(now.month)}${two(now.day)}-${two(now.hour)}${two(now.minute)}';
+              return exportDebugLogTxt(
+                text: text,
+                filename: 'pincoche-logs-$slug-$stamp.txt',
+              );
+            },
+            onFocusLocation: _focusLocation,
+            onClearLogs: () => unawaited(widget.viewModel.clearLogs()),
+          ),
         ),
       ),
     );
@@ -881,6 +907,9 @@ class _MapHomeViewState extends State<MapHomeView> with WidgetsBindingObserver {
             onRequestBatteryOptimization: () => unawaited(
               widget.viewModel.requestDisableBatteryOptimization(),
             ),
+            onOpenAppBackgroundSettings: () => unawaited(
+              widget.viewModel.openAppBackgroundSettings(),
+            ),
             onToggleGpsTester: widget.viewModel.toggleGpsTester,
             onOpenGroupManagement: widget.onOpenGroupManagement,
             onScanQr: widget.onScanQr,
@@ -1148,6 +1177,7 @@ class _MapHomeViewState extends State<MapHomeView> with WidgetsBindingObserver {
                                             ),
                                     onStartRoute: widget.viewModel
                                         .startWalkingRouteToSelectedVehicle,
+                                    onAddVehicle: widget.onOpenGroupManagement,
                                   )),
                     ),
                   ],

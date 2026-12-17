@@ -21,6 +21,9 @@ class TrackingStorageService {
   static const _kBtBindingsKey = 'pincoche_bt_bindings';
   static const _kBtConnectedDevicesKey = 'pincoche_bt_connected_devices';
   static const _kBtLastEventKey = 'pincoche_bt_last_event';
+  static const _kWakeLockActiveKey = 'pincoche_wakelock_active';
+  static const _kWakeLockRenewKey = 'pincoche_wakelock_renew_ms';
+  static const _kDeviceModelKey = 'pincoche_device_model';
 
   Future<SharedPreferences> _prefs({bool reload = true}) async {
     final prefs = await SharedPreferences.getInstance();
@@ -194,10 +197,14 @@ class TrackingStorageService {
   Future<void> appendDebugLog(String message) async {
     final prefs = await _prefs();
     final logs = List<String>.from(prefs.getStringList(_kDebugLogKey) ?? const []);
-    final stamp = DateTime.now().toIso8601String().substring(11, 19);
+    final now = DateTime.now();
+    String two(int n) => n.toString().padLeft(2, '0');
+    final stamp =
+        '${now.year}-${two(now.month)}-${two(now.day)} '
+        '${two(now.hour)}:${two(now.minute)}:${two(now.second)}';
     logs.insert(0, '[$stamp] $message');
-    if (logs.length > 50) {
-      logs.removeRange(50, logs.length);
+    if (logs.length > 300) {
+      logs.removeRange(300, logs.length);
     }
     await prefs.setStringList(_kDebugLogKey, logs);
   }
@@ -205,6 +212,24 @@ class TrackingStorageService {
   Future<void> clearDebugLogs() async {
     final prefs = await _prefs(reload: false);
     await prefs.remove(_kDebugLogKey);
+  }
+
+  Future<void> setDrivingWakeLock(bool active) async {
+    final prefs = await _prefs(reload: false);
+    await prefs.setBool(_kWakeLockActiveKey, active);
+    await prefs.setInt(
+      _kWakeLockRenewKey,
+      DateTime.now().millisecondsSinceEpoch,
+    );
+  }
+
+  Future<String> loadDeviceLabel() async {
+    final prefs = await _prefs();
+    final raw = prefs.getString(_kDeviceModelKey);
+    if (raw != null && raw.trim().isNotEmpty) {
+      return raw.trim();
+    }
+    return 'Dispositivo actual';
   }
 
   Future<UserAvatarPreference> loadUserAvatar() async {
@@ -354,6 +379,8 @@ class TrackingStorageService {
     await prefs.remove(_kUserAvatarKey);
     await prefs.remove(_kLastUserPosKey);
     await prefs.remove(_kBtBindingsKey);
+    await prefs.remove(_kWakeLockActiveKey);
+    await prefs.remove(_kWakeLockRenewKey);
   }
 }
 

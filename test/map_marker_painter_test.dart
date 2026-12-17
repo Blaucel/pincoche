@@ -23,15 +23,20 @@ void main() {
     expect(GeoUtils.colorToHex(const Color(0xFF16A34A)), '#16A34A');
   });
 
-  test('MapMarkerPainter renders valid PNG bytes for dark and white pins', () async {
+  test('MapMarkerPainter renders valid PNG bytes for dark, white and custom 2-layer pins', () async {
     final darkBytes = await MapMarkerPainter.renderVehiclePin(
       color: const Color(0xFF0D9488),
-      icon: Icons.directions_car_rounded,
+      iconKey: 'car',
       isSelected: true,
     );
     final whiteBytes = await MapMarkerPainter.renderVehiclePin(
       color: Colors.white,
-      icon: Icons.two_wheeler_rounded,
+      iconKey: 'moto',
+      isSelected: false,
+    );
+    final kickBytes = await MapMarkerPainter.renderVehiclePin(
+      color: const Color(0xFF2563EB),
+      iconKey: 'kickscooter',
       isSelected: false,
     );
 
@@ -39,5 +44,7 @@ void main() {
     expect(darkBytes.sublist(0, 4), equals([137, 80, 78, 71]));
     expect(whiteBytes.length, greaterThan(100));
     expect(whiteBytes.sublist(0, 4), equals([137, 80, 78, 71]));
+    expect(kickBytes.length, greaterThan(100));
+    expect(kickBytes.sublist(0, 4), equals([137, 80, 78, 71]));
   });
 }

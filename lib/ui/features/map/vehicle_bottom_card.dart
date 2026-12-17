@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/utils/geo_utils.dart';
 import '../../../domain/models/parking_location.dart';
 import '../../../domain/models/vehicle.dart';
+import '../../core/widgets/vehicle_icon_widget.dart';
 
 /// Tarjeta inferior de detalle rápido y acción principal para el vehículo activo.
 class VehicleBottomCard extends StatelessWidget {
@@ -18,6 +19,7 @@ class VehicleBottomCard extends StatelessWidget {
     required this.onOpenHistory,
     required this.onManualPark,
     required this.onStartRoute,
+    this.onAddVehicle,
   });
 
   final Vehicle? selected;
@@ -30,6 +32,7 @@ class VehicleBottomCard extends StatelessWidget {
   final VoidCallback? onOpenHistory;
   final VoidCallback? onManualPark;
   final VoidCallback? onStartRoute;
+  final VoidCallback? onAddVehicle;
 
   @override
   Widget build(BuildContext context) {
@@ -73,14 +76,16 @@ class VehicleBottomCard extends StatelessWidget {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(
-                                    vehicle?.name ?? 'Sin vehículo',
+                                    vehicle?.name ?? 'Sin vehículos en el grupo',
                                     style:
                                         theme.textTheme.titleMedium?.copyWith(
                                       fontWeight: FontWeight.bold,
                                     ),
                                   ),
                                   Text(
-                                    !hasParking
+                                    vehicle == null
+                                        ? 'Añade un vehículo para empezar a registrar aparcamientos'
+                                        : !hasParking
                                         ? 'Sin aparcamiento registrado todavía'
                                         : '${parkedTimeLabel ?? ''}'
                                             '${distanceMeters != null ? ' · a ${GeoUtils.formatDistance(distanceMeters!)}' : ''}',
@@ -112,7 +117,13 @@ class VehicleBottomCard extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 12),
-            if (showFirstFixButton)
+            if (vehicle == null)
+              FilledButton.icon(
+                onPressed: onAddVehicle,
+                icon: const Icon(Icons.add_rounded),
+                label: const Text('Añadir vehículo'),
+              )
+            else if (showFirstFixButton)
               FilledButton.icon(
                 onPressed: isBusy ? null : onManualPark,
                 icon: isBusy
@@ -149,21 +160,11 @@ class VehicleBottomCard extends StatelessWidget {
 
   Widget _buildVehicleAvatar(ColorScheme colors, Vehicle vehicle) {
     final bg = GeoUtils.parseColorHex(vehicle.colorHex);
-    return Container(
-      width: 36,
-      height: 36,
-      decoration: BoxDecoration(
-        color: bg,
-        shape: BoxShape.circle,
-        border: GeoUtils.isLightColor(bg)
-            ? Border.all(color: colors.outline)
-            : null,
-      ),
-      child: Icon(
-        GeoUtils.vehicleIconData(vehicle.iconKey),
-        color: GeoUtils.contrastingIconColor(bg),
-        size: 20,
-      ),
+    return VehicleAvatarBadge(
+      iconKey: vehicle.iconKey,
+      carColor: bg,
+      size: 40,
+      showSelectionBorder: false,
     );
   }
 }

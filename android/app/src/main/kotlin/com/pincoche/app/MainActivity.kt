@@ -65,8 +65,45 @@ class MainActivity : FlutterActivity() {
                 "getBondedBluetoothDevices" -> {
                     result.success(readBondedBluetoothDevices())
                 }
+                "openAppDetailsSettings" -> {
+                    openAppDetailsSettings()
+                    result.success(null)
+                }
+                "shareTextLog" -> {
+                    val text = call.argument<String>("text") ?: ""
+                    val filename = call.argument<String>("filename") ?: "pincoche-logs.txt"
+                    shareTextLog(text, filename)
+                    result.success(null)
+                }
+                "getDeviceLabel" -> {
+                    result.success("Android · ${Build.MANUFACTURER} ${Build.MODEL}".trim())
+                }
                 else -> result.notImplemented()
             }
+        }
+    }
+
+    private fun openAppDetailsSettings() {
+        try {
+            val intent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:$packageName"),
+            )
+            startActivity(intent)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun shareTextLog(text: String, filename: String) {
+        try {
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, filename)
+                putExtra(Intent.EXTRA_TEXT, text)
+            }
+            val chooser = Intent.createChooser(sendIntent, "Exportar registro de pinCoche")
+            startActivity(chooser)
+        } catch (_: Exception) {
         }
     }
 

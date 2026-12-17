@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/utils/geo_utils.dart';
 import '../../../domain/models/parking_detection.dart';
+import '../../core/widgets/vehicle_icon_widget.dart';
 
 /// Tarjeta/banner de confirmación cuando finaliza un trayecto (1 o varios vehículos candidatos).
 class ParkingDisambiguationBanner extends StatelessWidget {
@@ -110,7 +111,12 @@ class ParkingDisambiguationBanner extends StatelessWidget {
                         ? BorderSide(color: colors.outline)
                         : null,
                   ),
-                  icon: Icon(GeoUtils.vehicleIconData(v.iconKey), size: 18),
+                  icon: VehicleAvatarBadge(
+                    iconKey: v.iconKey,
+                    carColor: bg,
+                    size: 24,
+                    showSelectionBorder: false,
+                  ),
                   label: Text(v.name),
                 );
               }).toList(),

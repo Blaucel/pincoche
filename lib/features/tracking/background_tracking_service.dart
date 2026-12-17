@@ -7,7 +7,9 @@ import 'package:flutter_activity_recognition/flutter_activity_recognition.dart' 
 import 'package:flutter_background_service/flutter_background_service.dart';
 import 'package:geolocator/geolocator.dart';
 
+import '../../core/config/app_config.dart';
 import '../../core/utils/geo_utils.dart';
+import '../../data/repositories/debug_log_repository.dart';
 import '../../data/repositories/group_repository.dart';
 import '../../data/repositories/parking_repository.dart';
 import '../../data/services/notification_service.dart';
@@ -209,12 +211,14 @@ Future<void> onBackgroundTrackingStart(ServiceInstance service) async {
     return;
   }
 
+  var locationPermLabel = 'unknown';
   try {
     final perm = await Geolocator.checkPermission();
+    locationPermLabel = perm.name;
     if (perm != LocationPermission.always &&
         perm != LocationPermission.whileInUse) {
       await storage.appendDebugLog(
-        'Servicio detenido: sin permiso de ubicación.',
+        'Servicio detenido: sin permiso de ubicación ($locationPermLabel).',
       );
       await service.stopSelf();
       return;
@@ -227,6 +231,7 @@ Future<void> onBackgroundTrackingStart(ServiceInstance service) async {
     return;
   }
 
+  final deviceLabel = await storage.loadDeviceLabel();
   final engine = ParkingDetectorEngine();
   final geocoder = ReverseGeocodingService();
   final savedState = await storage.loadDetectorState();
@@ -251,12 +256,52 @@ Future<void> onBackgroundTrackingStart(ServiceInstance service) async {
   DateTime? lastQueueFlushAt;
   var isFlushingQueue = false;
   DateTime? lastPendingRemoteCheckAt;
+  DateTime? lastHeartbeatAt;
+  DateTime? lastLogSyncAt;
+  var isSyncingLogs = false;
+  var activityPermLabel = 'unknown';
   Position? lastKnownPosition;
 
   StreamSubscription<Position>? positionSub;
   StreamSubscription<ar.Activity>? activitySub;
   Timer? periodicSyncTimer;
   Timer? stationaryTimer;
+
+  Future<void> syncWakeLock() async {
+    final hold =
+        !stopped &&
+        !isPaused &&
+        (engine.state == ParkingTrackerState.driving ||
+            engine.state == ParkingTrackerState.parkingCandidate ||
+            engine.hasActiveBluetoothTrip);
+    await storage.setDrivingWakeLock(hold);
+  }
+
+  Future<void> syncLogsToSupabase({bool force = false}) async {
+    if (isSyncingLogs || !await ensureSupabaseReady()) return;
+    if (SupabaseService.client.auth.currentUser == null) return;
+    final last = lastLogSyncAt;
+    if (!force &&
+        last != null &&
+        DateTime.now().difference(last) < const Duration(minutes: 5)) {
+      return;
+    }
+    isSyncingLogs = true;
+    try {
+      final lines = await storage.loadDebugLogs();
+      if (lines.isNotEmpty) {
+        await DebugLogRepository().upsertDeviceLogs(
+          deviceLabel: deviceLabel,
+          appVersion: AppConfig.defaultVersion,
+          lines: lines,
+        );
+        lastLogSyncAt = DateTime.now();
+      }
+    } catch (_) {
+    } finally {
+      isSyncingLogs = false;
+    }
+  }
 
   Future<void> stopAll() async {
     stopped = true;
@@ -268,6 +313,8 @@ Future<void> onBackgroundTrackingStart(ServiceInstance service) async {
     positionSub = null;
     await activitySub?.cancel();
     activitySub = null;
+    await storage.setDrivingWakeLock(false);
+    await syncLogsToSupabase(force: true);
     geocoder.dispose();
     await service.stopSelf();
   }
@@ -525,11 +572,30 @@ Future<void> onBackgroundTrackingStart(ServiceInstance service) async {
           pending: confirmation,
           recentParkings: flat,
         )) {
+          final candidateIds =
+              confirmation.candidateVehicles.map((v) => v.id).toSet();
+          final matchedManual = flat.any(
+            (loc) =>
+                candidateIds.contains(loc.vehicleId) &&
+                loc.source == ParkingSource.manual &&
+                loc.parkedAt.difference(confirmation.parkedAt).abs() <=
+                    const Duration(minutes: 10) &&
+                GeoUtils.distanceMeters(
+                      confirmation.latitude,
+                      confirmation.longitude,
+                      loc.latitude,
+                      loc.longitude,
+                    ) <=
+                    120.0,
+          );
           await storage.appendDebugLog(
-            'Aviso omitido: un acompañante del grupo ya registró el aparcamiento.',
+            matchedManual
+                ? 'Aviso omitido: ya existe un aparcamiento manual reciente en este punto.'
+                : 'Aviso omitido: un acompañante del grupo ya registró el aparcamiento.',
           );
           engine.clearResumeWindow();
           await storage.saveDetectorState(engine.toJson());
+          unawaited(syncLogsToSupabase(force: true));
           break;
         }
         final remainingCandidates = filterMovedPartnerCandidates(
@@ -568,13 +634,17 @@ Future<void> onBackgroundTrackingStart(ServiceInstance service) async {
   };
 
   syncStationaryWatchdog = () {
+    final hasAnyBtBinding = cachedVehicles.any(
+      (v) => (v.bluetoothAddress ?? '').isNotEmpty,
+    );
     final needsWatchdog =
         !stopped &&
         !isPaused &&
         (engine.state == ParkingTrackerState.parkingCandidate ||
             engine.state == ParkingTrackerState.driving ||
             engine.hasActiveBluetoothTrip ||
-            hasPendingConfirmationFlag);
+            hasPendingConfirmationFlag ||
+            hasAnyBtBinding);
     if (!needsWatchdog) {
       stationaryTimer?.cancel();
       stationaryTimer = null;
@@ -605,15 +675,24 @@ Future<void> onBackgroundTrackingStart(ServiceInstance service) async {
                   accuracyM: lastKnownPosition!.accuracy,
                   timestamp: lastKnownPosition!.timestamp,
                 );
+          final wasBt = engine.hasActiveBluetoothTrip;
           final btEffect = engine.processBluetoothState(
             btState: btState,
             vehicles: cachedVehicles,
             now: nowUtc,
             fallbackLocation: fallback,
           );
+          if (!wasBt && engine.hasActiveBluetoothTrip) {
+            await storage.appendDebugLog(
+              'Bluetooth conectado (${engine.candidateVehicles.map((v) => v.name).join(', ')}): trayecto activo.',
+            );
+            await syncWakeLock();
+          }
           if (btEffect is! TrackerNoEffect) {
             await storage.saveDetectorState(engine.toJson());
             await handleTrackerEffect(btEffect);
+            await syncWakeLock();
+            unawaited(syncLogsToSupabase(force: true));
           }
         }
 
@@ -624,12 +703,32 @@ Future<void> onBackgroundTrackingStart(ServiceInstance service) async {
         if (effect is! TrackerNoEffect) {
           await storage.saveDetectorState(engine.toJson());
           await handleTrackerEffect(effect);
+          await syncWakeLock();
+          unawaited(syncLogsToSupabase(force: true));
           await ensureGpsMode(
             desiredGpsPowerMode(
               state: engine.state,
               motionHint: latestMotion,
             ),
           );
+        }
+
+        if (engine.state == ParkingTrackerState.driving ||
+            engine.state == ParkingTrackerState.parkingCandidate) {
+          final hbLast = lastHeartbeatAt;
+          if (hbLast == null ||
+              DateTime.now().difference(hbLast) >= const Duration(minutes: 5)) {
+            lastHeartbeatAt = DateTime.now();
+            final silentSec = lastKnownPosition != null
+                ? DateTime.now()
+                    .difference(lastKnownPosition!.timestamp)
+                    .inSeconds
+                : -1;
+            await storage.appendDebugLog(
+              'Heartbeat: ${engine.state.name} · última señal GPS hace ${silentSec}s · act=${latestMotion.name}',
+            );
+            unawaited(syncLogsToSupabase());
+          }
         }
 
         if (hasPendingConfirmationFlag) {
@@ -699,11 +798,29 @@ Future<void> onBackgroundTrackingStart(ServiceInstance service) async {
 
     await storage.saveDetectorState(engine.toJson());
     if (engine.state != prevState) {
+      double? nearestM;
+      for (final v in cachedVehicles) {
+        if (v.lastLatitude != null && v.lastLongitude != null) {
+          final d = GeoUtils.distanceMeters(
+            pos.latitude,
+            pos.longitude,
+            v.lastLatitude!,
+            v.lastLongitude!,
+          );
+          if (nearestM == null || d < nearestM) nearestM = d;
+        }
+      }
+      final nearestPart =
+          nearestM != null ? ' · coche a ${nearestM.round()} m' : '';
+      final kmh = (pos.speed * 3.6).toStringAsFixed(0);
       await storage.appendDebugLog(
-        'Estado: ${prevState.name} -> ${engine.state.name} (${pos.speed.toStringAsFixed(1)} m/s, ±${pos.accuracy.round()} m)',
+        'Estado: ${prevState.name} -> ${engine.state.name} (${pos.speed.toStringAsFixed(1)} m/s · $kmh km/h · ±${pos.accuracy.round()} m · act=${latestMotion.name}$nearestPart)',
       );
+      lastHeartbeatAt = DateTime.now();
+      unawaited(syncLogsToSupabase(force: true));
     }
 
+    await syncWakeLock();
     syncStationaryWatchdog();
     await handleTrackerEffect(effect);
   }
@@ -790,10 +907,11 @@ Future<void> onBackgroundTrackingStart(ServiceInstance service) async {
 
   try {
     final perm = await ar.FlutterActivityRecognition.instance.checkPermission();
+    activityPermLabel = perm.name;
     if (perm == ar.ActivityPermission.GRANTED) {
       activitySub = ar.FlutterActivityRecognition.instance.activityStream.listen(
         (activity) {
-          latestMotion = switch (activity.type) {
+          final nextMotion = switch (activity.type) {
             ar.ActivityType.WALKING || ar.ActivityType.RUNNING =>
               MotionHint.walking,
             ar.ActivityType.IN_VEHICLE => MotionHint.inVehicle,
@@ -801,6 +919,15 @@ Future<void> onBackgroundTrackingStart(ServiceInstance service) async {
             ar.ActivityType.ON_BICYCLE || ar.ActivityType.UNKNOWN =>
               MotionHint.unknown,
           };
+          if (nextMotion != latestMotion) {
+            final prevMotion = latestMotion;
+            latestMotion = nextMotion;
+            unawaited(
+              storage.appendDebugLog(
+                'Actividad: ${prevMotion.name} -> ${nextMotion.name}',
+              ),
+            );
+          }
           if (!stopped && !isPaused) {
             unawaited(
               ensureGpsMode(
@@ -824,7 +951,7 @@ Future<void> onBackgroundTrackingStart(ServiceInstance service) async {
       );
     }
   } catch (_) {
-    // Algunos dispositivos sin Google Play Services no soportan activity recognition.
+    activityPermLabel = 'unavailable';
   }
 
   await flushQueueIfNeeded(force: true);
@@ -833,12 +960,17 @@ Future<void> onBackgroundTrackingStart(ServiceInstance service) async {
   periodicSyncTimer = Timer.periodic(const Duration(minutes: 15), (_) {
     unawaited(refreshVehiclesFromSupabase());
     unawaited(flushQueueIfNeeded());
+    unawaited(syncLogsToSupabase());
   });
 
+  final btCount =
+      cachedVehicles.where((v) => (v.bluetoothAddress ?? '').isNotEmpty).length;
   await storage.appendDebugLog(
-    'Motor GPS iniciado (${cachedVehicles.length} vehículos monitorizados).',
+    'Motor GPS iniciado ($deviceLabel · ubic=$locationPermLabel · act=$activityPermLabel · coches=${cachedVehicles.length} · bt=$btCount).',
   );
+  unawaited(syncLogsToSupabase(force: true));
 
+  await syncWakeLock();
   syncStationaryWatchdog();
 
   await ensureGpsMode(

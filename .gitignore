@@ -55,3 +55,6 @@ dart_defines.local.json
 *.keystore
 android/key.properties
 key.properties
+
+# Archived versioned APKs (too large for Git; publish via GitHub Releases)
+/releases/

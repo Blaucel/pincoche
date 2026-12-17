@@ -27,6 +27,7 @@ class MapDrawer extends StatelessWidget {
     required this.onTogglePrivacyPause,
     required this.onRequestOrEnableGps,
     this.onRequestBatteryOptimization,
+    this.onOpenAppBackgroundSettings,
     required this.onToggleGpsTester,
     required this.onOpenGroupManagement,
     required this.onScanQr,
@@ -49,6 +50,7 @@ class MapDrawer extends StatelessWidget {
   final VoidCallback onTogglePrivacyPause;
   final VoidCallback onRequestOrEnableGps;
   final VoidCallback? onRequestBatteryOptimization;
+  final VoidCallback? onOpenAppBackgroundSettings;
   final VoidCallback onToggleGpsTester;
   final VoidCallback onOpenGroupManagement;
   final VoidCallback onScanQr;
@@ -285,6 +287,20 @@ class MapDrawer extends StatelessWidget {
                       onRequestOrEnableGps();
                     },
                   ),
+                  if (!kIsWeb &&
+                      !isDemoMode &&
+                      onOpenAppBackgroundSettings != null)
+                    ListTile(
+                      leading: const Icon(Icons.tune_rounded),
+                      title: const Text('Ajustes de segundo plano'),
+                      subtitle: const Text(
+                        'Permitir uso en segundo plano y batería',
+                      ),
+                      onTap: () {
+                        Navigator.pop(context);
+                        onOpenAppBackgroundSettings!();
+                      },
+                    ),
                   if (showGpsTesterOption)
                     SwitchListTile(
                       secondary: const Icon(Icons.science_rounded),

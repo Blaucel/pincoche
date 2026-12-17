@@ -77,3 +77,25 @@ flutter {
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
 }
+
+tasks.configureEach {
+    if (name == "assembleDebug" || name == "assembleRelease") {
+        val buildVariant = if (name == "assembleDebug") "debug" else "release"
+        val versionNameSnapshot = flutter.versionName
+        val sourceApkFile = layout.buildDirectory.file(
+            "outputs/apk/$buildVariant/app-$buildVariant.apk",
+        )
+        val releasesDir = rootProject.layout.projectDirectory.dir("../releases").asFile
+        doLast {
+            val src = sourceApkFile.get().asFile
+            if (src.exists()) {
+                releasesDir.mkdirs()
+                val dst = releasesDir.resolve(
+                    "pinCoche-v$versionNameSnapshot-$buildVariant.apk",
+                )
+                src.copyTo(dst, overwrite = true)
+                println("APK archivada en: ${dst.absolutePath}")
+            }
+        }
+    }
+}

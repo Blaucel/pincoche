@@ -79,16 +79,40 @@ class GeoUtils {
   static const List<String> vehicleIconKeys = [
     'car',
     'suv',
-    'moto',
+    'minivan',
     'van',
-    'electric',
+    'truck',
+    'moto',
+    'scooter',
+    'kickscooter',
+    'bike',
   ];
+
+  /// Normaliza claves antiguas (p. ej. `electric`) hacia uno de los 9 iconos actuales.
+  static String resolveVehicleIconKey(String iconKey) {
+    if (vehicleIconKeys.contains(iconKey)) return iconKey;
+    return switch (iconKey) {
+      'electric' => 'car',
+      _ => 'car',
+    };
+  }
+
+  static String vehicleBodyAsset(String iconKey) =>
+      'resources/vehicles/${resolveVehicleIconKey(iconKey)}_body.png';
+
+  static String vehicleDetailsAsset(String iconKey) =>
+      'resources/vehicles/${resolveVehicleIconKey(iconKey)}_details.png';
 
   static IconData vehicleIconData(String iconKey) {
     return switch (iconKey) {
       'suv' => Icons.airport_shuttle_rounded,
-      'moto' => Icons.two_wheeler_rounded,
+      'minivan' => Icons.directions_bus_rounded,
       'van' => Icons.local_shipping_rounded,
+      'truck' => Icons.local_shipping_outlined,
+      'moto' => Icons.two_wheeler_rounded,
+      'scooter' => Icons.moped_rounded,
+      'kickscooter' => Icons.electric_scooter_rounded,
+      'bike' => Icons.pedal_bike_rounded,
       'electric' => Icons.electric_car_rounded,
       _ => Icons.directions_car_rounded,
     };
@@ -96,11 +120,16 @@ class GeoUtils {
 
   static String vehicleIconLabel(String iconKey) {
     return switch (iconKey) {
-      'suv' => 'Familiar',
-      'moto' => 'Moto',
+      'suv' => 'SUV / Familiar',
+      'minivan' => 'Monovolumen',
       'van' => 'Furgoneta',
+      'truck' => 'Camión',
+      'moto' => 'Moto',
+      'scooter' => 'Scooter',
+      'kickscooter' => 'Patinete',
+      'bike' => 'Bicicleta',
       'electric' => 'Eléctrico',
-      _ => 'Coche',
+      _ => 'Compacto',
     };
   }
 }

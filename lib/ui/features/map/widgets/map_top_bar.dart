@@ -4,6 +4,7 @@ import '../../../../core/utils/geo_utils.dart';
 import '../../../../domain/models/user_avatar.dart';
 import '../../../../domain/models/vehicle.dart';
 import '../../../core/widgets/user_avatar_widget.dart';
+import '../../../core/widgets/vehicle_icon_widget.dart';
 
 /// Barra flotante superior del mapa: menú lateral, selector visual de vehículos,
 /// centrado GPS propio y acceso a cuenta/grupo.
@@ -66,30 +67,11 @@ class MapTopBar extends StatelessWidget {
                           child: InkWell(
                             onTap: () => onSelectVehicle(v),
                             customBorder: const CircleBorder(),
-                            child: AnimatedContainer(
-                              duration: const Duration(milliseconds: 180),
-                              width: active ? 42 : 36,
-                              height: active ? 42 : 36,
-                              decoration: BoxDecoration(
-                                color: carColor,
-                                shape: BoxShape.circle,
-                                border: active
-                                    ? Border.all(
-                                        color: colors.onSurface,
-                                        width: 2.5,
-                                      )
-                                    : Border.all(
-                                        color: GeoUtils.isLightColor(carColor)
-                                            ? colors.outline
-                                            : Colors.white,
-                                        width: 1.5,
-                                      ),
-                              ),
-                              child: Icon(
-                                GeoUtils.vehicleIconData(v.iconKey),
-                                color: GeoUtils.contrastingIconColor(carColor),
-                                size: active ? 22 : 18,
-                              ),
+                            child: VehicleAvatarBadge(
+                              iconKey: v.iconKey,
+                              carColor: carColor,
+                              size: active ? 42 : 36,
+                              isSelected: active,
                             ),
                           ),
                         ),

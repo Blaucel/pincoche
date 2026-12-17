@@ -416,5 +416,18 @@ void main() {
     expect(btRuntime.connectedAddresses, contains('aa:bb:cc:11:22:33'));
     expect(btRuntime.lastDisconnectedAddress, 'aa:bb:cc:11:22:33');
     expect(btRuntime.lastDisconnectedAt, isNotNull);
+
+    // Logs con fecha completa YYYY-MM-DD HH:mm:ss y límite ampliado a 300
+    await storage.appendDebugLog('Evento alfa de prueba');
+    final logs = await storage.loadDebugLogs();
+    expect(
+      logs.first,
+      matches(RegExp(r'^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] Evento alfa de prueba$')),
+    );
+
+    await storage.setDrivingWakeLock(true);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getBool('pincoche_wakelock_active'), isTrue);
+    expect(prefs.getInt('pincoche_wakelock_renew_ms'), isNotNull);
   });
 }

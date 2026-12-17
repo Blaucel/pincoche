@@ -52,7 +52,7 @@ create table if not exists public.vehicles (
   name text not null check (char_length(trim(name)) between 1 and 60),
   color_hex text not null default '#0D9488' check (color_hex ~ '^#[0-9A-Fa-f]{6}$'),
   icon_key text not null default 'car'
-    check (icon_key in ('car', 'suv', 'moto', 'van', 'electric')),
+    check (icon_key in ('car', 'suv', 'minivan', 'van', 'truck', 'moto', 'scooter', 'kickscooter', 'bike', 'electric')),
   created_at timestamptz not null default now()
 );
 
@@ -69,6 +69,17 @@ create table if not exists public.parking_locations (
 
 create index if not exists idx_parking_locations_vehicle_time
   on public.parking_locations (vehicle_id, parked_at desc, id desc);
+
+-- 7. Logs de diagnóstico sincronizados en fase alfa (privados por usuario)
+create table if not exists public.device_debug_logs (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users (id) on delete cascade,
+  device_label text not null check (char_length(trim(device_label)) between 1 and 80),
+  app_version text not null default '0.3.0' check (char_length(app_version) <= 32),
+  logs_text text not null default '' check (char_length(logs_text) <= 120000),
+  updated_at timestamptz not null default now(),
+  unique (user_id, device_label)
+);
 
 -- Trigger: mantener estrictamente los últimos 5 estacionamientos por vehículo
 create or replace function public.prune_parking_locations_after_insert()
@@ -463,6 +474,7 @@ alter table public.group_members enable row level security;
 alter table public.group_invites enable row level security;
 alter table public.vehicles enable row level security;
 alter table public.parking_locations enable row level security;
+alter table public.device_debug_logs enable row level security;
 
 -- Revocar privilegios al rol anónimo y restringir ejecución de funciones
 revoke all on all tables in schema public from anon;
@@ -584,6 +596,28 @@ create policy "parking_select_member" on public.parking_locations
     )
   );
 
+-- Políticas device_debug_logs (solo el propio usuario ve/actualiza sus logs)
+drop policy if exists "debug_logs_select_own" on public.device_debug_logs;
+create policy "debug_logs_select_own" on public.device_debug_logs
+  for select to authenticated
+  using (user_id = auth.uid());
+
+drop policy if exists "debug_logs_insert_own" on public.device_debug_logs;
+create policy "debug_logs_insert_own" on public.device_debug_logs
+  for insert to authenticated
+  with check (user_id = auth.uid());
+
+drop policy if exists "debug_logs_update_own" on public.device_debug_logs;
+create policy "debug_logs_update_own" on public.device_debug_logs
+  for update to authenticated
+  using (user_id = auth.uid())
+  with check (user_id = auth.uid());
+
+drop policy if exists "debug_logs_delete_own" on public.device_debug_logs;
+create policy "debug_logs_delete_own" on public.device_debug_logs
+  for delete to authenticated
+  using (user_id = auth.uid());
+
 drop policy if exists "parking_insert_member" on public.parking_locations;
 create policy "parking_insert_member" on public.parking_locations
   for insert to authenticated
@@ -595,6 +629,28 @@ create policy "parking_insert_member" on public.parking_locations
         and public.is_group_member(v.group_id)
     )
   );
+
+-- Políticas device_debug_logs (solo el propio usuario ve/actualiza sus logs)
+drop policy if exists "debug_logs_select_own" on public.device_debug_logs;
+create policy "debug_logs_select_own" on public.device_debug_logs
+  for select to authenticated
+  using (user_id = auth.uid());
+
+drop policy if exists "debug_logs_insert_own" on public.device_debug_logs;
+create policy "debug_logs_insert_own" on public.device_debug_logs
+  for insert to authenticated
+  with check (user_id = auth.uid());
+
+drop policy if exists "debug_logs_update_own" on public.device_debug_logs;
+create policy "debug_logs_update_own" on public.device_debug_logs
+  for update to authenticated
+  using (user_id = auth.uid())
+  with check (user_id = auth.uid());
+
+drop policy if exists "debug_logs_delete_own" on public.device_debug_logs;
+create policy "debug_logs_delete_own" on public.device_debug_logs
+  for delete to authenticated
+  using (user_id = auth.uid());
 
 -- Realtime para sincronización instantánea entre familiares
 do $$

@@ -131,6 +131,30 @@ class DemoGroupRepository extends GroupRepository {
   }
 
   @override
+  Future<Vehicle> updateVehicle({
+    required String vehicleId,
+    required String name,
+    required String colorHex,
+    required String iconKey,
+  }) async {
+    final index = _vehicles.indexWhere((v) => v.id == vehicleId);
+    if (index == -1) {
+      throw StateError('Vehículo no encontrado: $vehicleId');
+    }
+    final existing = _vehicles[index];
+    final updated = Vehicle(
+      id: existing.id,
+      groupId: existing.groupId,
+      name: name.trim(),
+      colorHex: colorHex,
+      iconKey: iconKey,
+      createdAt: existing.createdAt,
+    );
+    _vehicles[index] = updated;
+    return updated;
+  }
+
+  @override
   Future<void> deleteVehicle(String vehicleId) async {
     _vehicles.removeWhere((v) => v.id == vehicleId);
   }

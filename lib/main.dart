@@ -154,7 +154,7 @@ class _PinCocheAppState extends State<PinCocheApp> {
 
   void _onGroupsChanged() {
     if (!_authViewModel.isSignedIn) return;
-    if (_groupViewModel.vehicles.isEmpty) {
+    if (_groupViewModel.groups.isEmpty) {
       if (_mapInitializedForUser) {
         unawaited(_mapViewModel.updateVehicles(const []));
       }

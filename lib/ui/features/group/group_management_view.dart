@@ -10,6 +10,7 @@ import '../../../data/services/tracking_storage_service.dart';
 import '../../../domain/models/family_group.dart';
 import '../../../domain/models/parking_detection.dart';
 import '../../../domain/models/vehicle.dart';
+import '../../core/widgets/vehicle_icon_widget.dart';
 import '../../core/widgets/vehicle_style_picker.dart';
 import 'group_view_model.dart';
 import 'qr_scanner_view.dart';
@@ -40,12 +41,32 @@ class GroupManagementView extends StatelessWidget {
     final result =
         await showDialog<({String name, String colorHex, String iconKey})>(
       context: context,
-      builder: (_) => const _AddVehicleDialog(),
+      builder: (_) => const _VehicleFormDialog(),
     );
 
     if (result != null) {
       await viewModel.addVehicle(
         groupId: groupId,
+        name: result.name,
+        colorHex: result.colorHex,
+        iconKey: result.iconKey,
+      );
+    }
+  }
+
+  Future<void> _showEditVehicleDialog(
+    BuildContext context,
+    Vehicle vehicle,
+  ) async {
+    final result =
+        await showDialog<({String name, String colorHex, String iconKey})>(
+      context: context,
+      builder: (_) => _VehicleFormDialog(initialVehicle: vehicle),
+    );
+
+    if (result != null) {
+      await viewModel.updateVehicle(
+        vehicleId: vehicle.id,
         name: result.name,
         colorHex: result.colorHex,
         iconKey: result.iconKey,
@@ -78,6 +99,8 @@ class GroupManagementView extends StatelessWidget {
     );
     if (confirmed == true) {
       await viewModel.deleteVehicle(vehicle.id);
+      await storage?.saveBluetoothBinding(vehicle.id, null);
+      onBluetoothBindingsChanged?.call();
     }
   }
 
@@ -193,6 +216,7 @@ class GroupManagementView extends StatelessWidget {
                 deviceBridge: deviceBridge,
                 onAddVehicle: () =>
                     _showAddVehicleDialog(context, activeGroup.id),
+                onEditVehicle: (v) => _showEditVehicleDialog(context, v),
                 onDeleteVehicle: (v) => _confirmDeleteVehicle(context, v),
                 onBluetoothBindingsChanged: onBluetoothBindingsChanged,
               ),
@@ -299,18 +323,31 @@ class GroupManagementView extends StatelessWidget {
   }
 }
 
-class _AddVehicleDialog extends StatefulWidget {
-  const _AddVehicleDialog();
+class _VehicleFormDialog extends StatefulWidget {
+  const _VehicleFormDialog({this.initialVehicle});
+
+  final Vehicle? initialVehicle;
 
   @override
-  State<_AddVehicleDialog> createState() => _AddVehicleDialogState();
+  State<_VehicleFormDialog> createState() => _VehicleFormDialogState();
 }
 
-class _AddVehicleDialogState extends State<_AddVehicleDialog> {
-  final TextEditingController _nameController = TextEditingController();
-  String _selectedColor = '#2563EB';
-  String _selectedIconKey = 'car';
+class _VehicleFormDialogState extends State<_VehicleFormDialog> {
+  late final TextEditingController _nameController;
+  late String _selectedColor;
+  late String _selectedIconKey;
   bool _submitting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final initial = widget.initialVehicle;
+    _nameController = TextEditingController(text: initial?.name ?? '');
+    _selectedColor = initial?.colorHex ?? '#2563EB';
+    _selectedIconKey = initial == null
+        ? 'car'
+        : GeoUtils.resolveVehicleIconKey(initial.iconKey);
+  }
 
   @override
   void dispose() {
@@ -332,8 +369,9 @@ class _AddVehicleDialogState extends State<_AddVehicleDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final isEditing = widget.initialVehicle != null;
     return AlertDialog(
-      title: const Text('Añadir vehículo'),
+      title: Text(isEditing ? 'Editar vehículo' : 'Añadir vehículo'),
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -381,6 +419,7 @@ class _GroupVehiclesCard extends StatefulWidget {
     required this.storage,
     required this.deviceBridge,
     required this.onAddVehicle,
+    required this.onEditVehicle,
     required this.onDeleteVehicle,
     required this.onBluetoothBindingsChanged,
   });
@@ -390,6 +429,7 @@ class _GroupVehiclesCard extends StatefulWidget {
   final TrackingStorageService? storage;
   final DeviceBridgeService? deviceBridge;
   final VoidCallback onAddVehicle;
+  final Future<void> Function(Vehicle vehicle) onEditVehicle;
   final Future<void> Function(Vehicle vehicle) onDeleteVehicle;
   final VoidCallback? onBluetoothBindingsChanged;
 
@@ -520,6 +560,16 @@ class _GroupVehiclesCardState extends State<_GroupVehiclesCard> {
               ],
             ),
             const SizedBox(height: 8),
+            if (widget.vehicles.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: Text(
+                  'No hay vehículos en este grupo. Pulsa «Añadir» para crear uno.',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
             for (final v in widget.vehicles)
               Builder(
                 builder: (context) {
@@ -527,20 +577,11 @@ class _GroupVehiclesCardState extends State<_GroupVehiclesCard> {
                   final bt = _bindings[v.id];
                   return ListTile(
                     contentPadding: EdgeInsets.zero,
-                    leading: Container(
-                      width: 40,
-                      height: 40,
-                      decoration: BoxDecoration(
-                        color: bg,
-                        shape: BoxShape.circle,
-                        border: GeoUtils.isLightColor(bg)
-                            ? Border.all(color: theme.colorScheme.outline)
-                            : null,
-                      ),
-                      child: Icon(
-                        GeoUtils.vehicleIconData(v.iconKey),
-                        color: GeoUtils.contrastingIconColor(bg),
-                      ),
+                    leading: VehicleAvatarBadge(
+                      iconKey: v.iconKey,
+                      carColor: bg,
+                      size: 42,
+                      showSelectionBorder: false,
                     ),
                     title: Text(v.name),
                     subtitle: bt != null
@@ -566,8 +607,12 @@ class _GroupVehiclesCardState extends State<_GroupVehiclesCard> {
                             onPressed: () =>
                                 unawaited(_pickBluetoothForVehicle(v)),
                           ),
-                        if (widget.activeGroup.isAdmin &&
-                            widget.vehicles.length > 1)
+                        IconButton(
+                          icon: const Icon(Icons.edit_outlined),
+                          tooltip: 'Editar vehículo',
+                          onPressed: () => unawaited(widget.onEditVehicle(v)),
+                        ),
+                        if (widget.activeGroup.isAdmin)
                           IconButton(
                             icon: const Icon(Icons.delete_outline_rounded),
                             tooltip: 'Eliminar vehículo',

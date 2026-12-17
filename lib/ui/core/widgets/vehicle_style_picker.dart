@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/utils/geo_utils.dart';
+import 'vehicle_icon_widget.dart';
 
 /// Selector reutilizable de color (por popularidad + personalizado) e icono de vehículo.
 class VehicleStylePicker extends StatelessWidget {
@@ -114,28 +115,35 @@ class VehicleStylePicker extends StatelessWidget {
           runSpacing: 8,
           children: GeoUtils.vehicleIconKeys.map((key) {
             final selected = key == selectedIconKey;
+            final isLight = GeoUtils.isLightColor(activeColor);
             return Tooltip(
               message: GeoUtils.vehicleIconLabel(key),
               child: InkWell(
+                key: ValueKey('vehicle_icon_$key'),
                 onTap: () => onIconChanged(key),
                 borderRadius: BorderRadius.circular(12),
                 child: Container(
-                  width: 44,
-                  height: 44,
+                  width: 50,
+                  height: 46,
+                  padding: const EdgeInsets.all(6),
                   decoration: BoxDecoration(
                     color: selected
-                        ? activeColor
+                        ? (isLight
+                              ? const Color(0xFFE2E8F0)
+                              : const Color(0xFFF8FAFC))
                         : scheme.surfaceContainerHighest,
                     borderRadius: BorderRadius.circular(12),
                     border: selected
-                        ? Border.all(color: scheme.onSurface, width: 1.5)
+                        ? Border.all(
+                            color: isLight ? scheme.onSurface : activeColor,
+                            width: 2.2,
+                          )
                         : null,
                   ),
-                  child: Icon(
-                    GeoUtils.vehicleIconData(key),
-                    color: selected
-                        ? GeoUtils.contrastingIconColor(activeColor)
-                        : scheme.onSurfaceVariant,
+                  child: VehicleIconWidget(
+                    iconKey: key,
+                    bodyColor: selected ? activeColor : scheme.onSurfaceVariant,
+                    size: 32,
                   ),
                 ),
               ),
@@ -227,7 +235,6 @@ class _CustomColorDialogState extends State<_CustomColorDialog> {
   @override
   Widget build(BuildContext context) {
     final currentColor = _hsl.toColor();
-    final scheme = Theme.of(context).colorScheme;
 
     return AlertDialog(
       title: const Text('Color personalizado'),
@@ -237,23 +244,10 @@ class _CustomColorDialogState extends State<_CustomColorDialog> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Container(
-                width: 64,
-                height: 64,
-                decoration: BoxDecoration(
-                  color: currentColor,
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: GeoUtils.isLightColor(currentColor)
-                        ? scheme.outline
-                        : scheme.onSurface.withValues(alpha: 0.2),
-                  ),
-                ),
-                child: Icon(
-                  GeoUtils.vehicleIconData(widget.iconKey),
-                  size: 32,
-                  color: GeoUtils.contrastingIconColor(currentColor),
-                ),
+              VehicleAvatarBadge(
+                iconKey: widget.iconKey,
+                carColor: currentColor,
+                size: 72,
               ),
               const SizedBox(height: 16),
               _gradientSliderRow(

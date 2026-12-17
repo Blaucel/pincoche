@@ -2,6 +2,29 @@
 
 Todos los cambios relevantes de este proyecto se documentan aquí siguiendo [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y [Semantic Versioning](https://semver.org/lang/es/).
 
+## [0.3.0] - 2026-12-17
+
+### Añadido
+- **Iconos personalizados coloreables de 2 capas para vehículos:**
+  - 9 diseños propios procesados en `resources/vehicles/` (*Compacto*, *SUV / Familiar*, *Monovolumen*, *Furgoneta*, *Camión*, *Moto*, *Scooter*, *Patinete* y *Bicicleta*), cuya carrocería adopta el color elegido manteniendo ruedas y detalles fijos tanto en los menús como en los pines del mapa (`MapMarkerPainter`).
+  - Migración [005_alpha_logs_and_vehicle_icons.sql](supabase/migrations/005_alpha_logs_and_vehicle_icons.sql) ampliando las claves de icono permitidas en Supabase.
+- **Supervivencia en segundo plano (OnePlus / OxygenOS / Doze):**
+  - `android:stopWithTask="false"` en el servicio de ubicación para seguir activo al deslizar la app desde Recientes.
+  - `PARTIAL_WAKE_LOCK` dinámico nativo (`PincocheApplication.kt`) activo exclusivamente mientras conduces (`driving` / `parkingCandidate` / Bluetooth), liberado en reposo.
+  - Acceso directo a **Ajustes de segundo plano** en el menú lateral para facilitar activar *"Permitir actividad en segundo plano"* y batería *"Sin restricciones"*.
+- **Sistema de logs de fase alfa con exportación y sincronización:**
+  - Marca de tiempo completa (`YYYY-MM-DD HH:mm:ss`), historial ampliado de `50` a `300` líneas, latidos cada 5 min en conducción, distancia al coche, velocidad en `km/h`, cambios de `ActivityRecognition` y permisos al arrancar.
+  - Sincronización en tabla privada `device_debug_logs` (Supabase con RLS por usuario) para consultar desde **pinCoche Web** los registros reales del móvil Android.
+  - Botones **«Copiar»**, **«Sincronizar»** y **«Exportar .txt»** en *Historial → Registro detección*.
+- **Edición y gestión flexible de vehículos:**
+  - Botón para **editar vehículo** (nombre, icono y color) manteniendo su historial de aparcamientos y vinculación Bluetooth local.
+  - Posibilidad de eliminar vehículos incluso cuando solo queda uno en el grupo, con estado vacío y acceso directo a **Añadir vehículo** en la tarjeta inferior del mapa.
+- **Archivado automático de APKs por versión:** generación de `releases/pinCoche-v<version>-debug.apk` en cada compilación debug para conservar las versiones anteriores.
+
+### Corregido
+- Despertar del temporizador de vigilancia cuando hay vehículos vinculados por Bluetooth aunque el motor esté en `idleAway`.
+- Seguimiento más fluido en primer plano (`distanceFilter: 3 m`) y mensaje diferenciado cuando un aparcamiento manual reciente omite un aviso automático duplicado.
+
 ## [0.2.0] - 2026-12-15
 
 ### Añadido

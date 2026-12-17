@@ -100,4 +100,38 @@ void main() {
       expect(manualTapped, 1);
     },
   );
+
+  testWidgets(
+    'muestra estado vacío y botón Añadir vehículo cuando no hay vehículos',
+    (WidgetTester tester) async {
+      var addTapped = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: VehicleBottomCard(
+              selected: null,
+              latest: null,
+              parkedTimeLabel: null,
+              distanceMeters: null,
+              isBusy: false,
+              isCalculatingRoute: false,
+              onFocusVehicle: null,
+              onOpenHistory: null,
+              onManualPark: null,
+              onStartRoute: null,
+              onAddVehicle: () => addTapped++,
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('Sin vehículos en el grupo'), findsOneWidget);
+      expect(find.text('Añadir vehículo'), findsOneWidget);
+
+      await tester.tap(find.text('Añadir vehículo'));
+      await tester.pump();
+      expect(addTapped, 1);
+    },
+  );
 }

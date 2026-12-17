@@ -82,6 +82,25 @@ class GroupRepository {
     return Vehicle.fromJson(row);
   }
 
+  Future<Vehicle> updateVehicle({
+    required String vehicleId,
+    required String name,
+    required String colorHex,
+    required String iconKey,
+  }) async {
+    final row = await SupabaseService.client
+        .from('vehicles')
+        .update({
+          'name': name.trim(),
+          'color_hex': colorHex,
+          'icon_key': iconKey,
+        })
+        .eq('id', vehicleId)
+        .select()
+        .single();
+    return Vehicle.fromJson(row);
+  }
+
   Future<void> deleteVehicle(String vehicleId) async {
     await SupabaseService.client.from('vehicles').delete().eq('id', vehicleId);
   }

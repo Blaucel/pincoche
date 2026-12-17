@@ -390,6 +390,8 @@ void main() {
         File('supabase/migrations/003_deduplicate_cotravel_parking.sql').readAsStringSync();
     final cotravelExpandedSql =
         File('supabase/migrations/004_expand_cotravel_dedup_window.sql').readAsStringSync();
+    final alphaLogsIconsSql =
+        File('supabase/migrations/005_alpha_logs_and_vehicle_icons.sql').readAsStringSync();
 
     for (final sql in [schemaSql, migrationSql]) {
       expect(sql, contains('revoke all on all tables in schema public from anon;'));
@@ -397,6 +399,10 @@ void main() {
       expect(sql, contains('prevent_vehicle_group_change'));
       expect(sql, contains('prevent_last_admin_removal'));
       expect(sql, contains('validate_parking_location_before_insert'));
+    }
+    for (final sql in [schemaSql, alphaLogsIconsSql]) {
+      expect(sql, contains('device_debug_logs'));
+      expect(sql, contains('using (user_id = auth.uid())'));
       for (final iconKey in GeoUtils.vehicleIconKeys) {
         expect(sql, contains("'$iconKey'"));
       }
@@ -417,6 +423,7 @@ void main() {
     expect(manifest, contains('android:allowBackup="false"'));
     expect(manifest, contains('android:usesCleartextTraffic="false"'));
     expect(manifest, contains('android:name=".PincocheApplication"'));
+    expect(manifest, contains('android:stopWithTask="false"'));
     expect(manifest, contains('android.permission.BLUETOOTH_CONNECT'));
     expect(manifest, contains('android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS'));
 

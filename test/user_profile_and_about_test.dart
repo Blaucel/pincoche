@@ -196,18 +196,18 @@ void main() {
     );
 
     expect(find.text('De viaje (pausado)'), findsOneWidget);
-    expect(find.text('pinCoche · v0.2.0'), findsOneWidget);
+    expect(find.text('pinCoche · v0.3.0'), findsOneWidget);
     expect(find.text('Desarrollado por Blaucel'), findsOneWidget);
 
-    await tester.tap(find.text('pinCoche · v0.2.0'));
+    await tester.tap(find.text('pinCoche · v0.3.0'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Versión 0.2.0'), findsOneWidget);
+    expect(find.text('Versión 0.3.0'), findsOneWidget);
     expect(find.text('Desarrollado por Blaucel'), findsNWidgets(2));
     await tester.tap(find.text('Cerrar'));
     await tester.pumpAndSettle();
 
     final pubspec = File('pubspec.yaml').readAsStringSync();
-    expect(pubspec, contains('version: 0.2.0+2'));
+    expect(pubspec, contains('version: 0.3.0+3'));
   });
 }

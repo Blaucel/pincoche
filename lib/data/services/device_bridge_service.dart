@@ -4,7 +4,7 @@ import 'package:permission_handler/permission_handler.dart';
 
 import '../../domain/models/parking_detection.dart';
 
-/// Puente ligero con APIs nativas Android de optimización de batería y Bluetooth clásico.
+/// Puente ligero con APIs nativas Android de optimización de batería, Bluetooth y logs.
 class DeviceBridgeService {
   static const _channel = MethodChannel('com.pincoche.app/device_bridge');
 
@@ -27,6 +27,40 @@ class DeviceBridgeService {
     try {
       await _channel.invokeMethod<void>('requestIgnoreBatteryOptimizations');
     } catch (_) {}
+  }
+
+  Future<void> openAppDetailsSettings() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      await _channel.invokeMethod<void>('openAppDetailsSettings');
+    } catch (_) {}
+  }
+
+  Future<void> shareTextLog({
+    required String text,
+    required String filename,
+  }) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      await _channel.invokeMethod<void>('shareTextLog', {
+        'text': text,
+        'filename': filename,
+      });
+    } catch (_) {}
+  }
+
+  Future<String> getDeviceLabel() async {
+    if (kIsWeb) return 'Web';
+    if (defaultTargetPlatform != TargetPlatform.android) {
+      return defaultTargetPlatform.name;
+    }
+    try {
+      final label = await _channel.invokeMethod<String>('getDeviceLabel');
+      if (label != null && label.trim().isNotEmpty) {
+        return label.trim();
+      }
+    } catch (_) {}
+    return 'Android';
   }
 
   Future<bool> requestBluetoothConnectPermission() async {

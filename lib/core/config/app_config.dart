@@ -6,7 +6,7 @@ class AppConfig {
   const AppConfig._();
 
   static const String appName = 'pinCoche';
-  static const String defaultVersion = '0.2.0';
+  static const String defaultVersion = '0.3.0';
   static const String developerName = 'Blaucel';
 
   static const bool demoMode = bool.fromEnvironment(

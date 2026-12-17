@@ -206,6 +206,32 @@ class GroupViewModel extends ChangeNotifier {
     }
   }
 
+  Future<bool> updateVehicle({
+    required String vehicleId,
+    required String name,
+    required String colorHex,
+    required String iconKey,
+  }) async {
+    _errorMessage = null;
+    try {
+      await _groupRepository.updateVehicle(
+        vehicleId: vehicleId,
+        name: name,
+        colorHex: colorHex,
+        iconKey: iconKey,
+      );
+      await loadAll();
+      return true;
+    } catch (e) {
+      _errorMessage = ErrorFormatter.friendlyMessage(
+        e,
+        fallback: 'No se pudo actualizar el vehículo.',
+      );
+      notifyListeners();
+      return false;
+    }
+  }
+
   Future<void> deleteVehicle(String vehicleId) async {
     try {
       await _groupRepository.deleteVehicle(vehicleId);

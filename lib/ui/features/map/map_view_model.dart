@@ -4,8 +4,10 @@ import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../core/config/app_config.dart';
 import '../../../core/utils/error_formatter.dart';
 import '../../../core/utils/geo_utils.dart';
+import '../../../data/repositories/debug_log_repository.dart';
 import '../../../data/repositories/parking_repository.dart';
 import '../../../data/services/device_bridge_service.dart';
 import '../../../data/services/notification_service.dart';
@@ -28,10 +30,12 @@ class MapViewModel extends ChangeNotifier {
     WalkingRouteService? routeService,
     ReverseGeocodingService? geocodingService,
     DeviceBridgeService? deviceBridge,
+    DebugLogRepository? debugLogRepository,
     this.isDemoMode = false,
   }) : _routeService = routeService ?? WalkingRouteService(),
        _geocodingService = geocodingService ?? ReverseGeocodingService(),
-       _deviceBridge = deviceBridge ?? DeviceBridgeService();
+       _deviceBridge = deviceBridge ?? DeviceBridgeService(),
+       _debugLogRepository = debugLogRepository ?? DebugLogRepository();
 
   final ParkingRepository _parkingRepository;
   final TrackingStorageService _storage;
@@ -39,6 +43,7 @@ class MapViewModel extends ChangeNotifier {
   final WalkingRouteService _routeService;
   final ReverseGeocodingService _geocodingService;
   final DeviceBridgeService _deviceBridge;
+  final DebugLogRepository _debugLogRepository;
   final bool isDemoMode;
 
   RealtimeChannel? _realtimeChannel;
@@ -103,6 +108,12 @@ class MapViewModel extends ChangeNotifier {
   }
 
   Map<String, BluetoothCarBinding> _btBindings = const {};
+
+  List<DeviceDebugLogRecord> _remoteDeviceLogs = const [];
+  List<DeviceDebugLogRecord> get remoteDeviceLogs => _remoteDeviceLogs;
+
+  bool _isSyncingRemoteLogs = false;
+  bool get isSyncingRemoteLogs => _isSyncingRemoteLogs;
 
   bool _showGpsTester = false;
   bool get showGpsTester => _showGpsTester;
@@ -248,9 +259,17 @@ class MapViewModel extends ChangeNotifier {
     _vehicles = vehicles;
     if (vehicles.isEmpty) {
       _selectedVehicle = null;
-    } else if (_selectedVehicle == null ||
-        !vehicles.any((v) => v.id == _selectedVehicle!.id)) {
-      _selectedVehicle = vehicles.first;
+      _activeRoute = null;
+    } else {
+      final currentId = _selectedVehicle?.id;
+      _selectedVehicle = vehicles.firstWhere(
+        (v) => v.id == currentId,
+        orElse: () => vehicles.first,
+      );
+      if (_activeRoute != null &&
+          !vehicles.any((v) => v.id == _activeRoute!.vehicleId)) {
+        _activeRoute = null;
+      }
     }
     await refreshParkings();
   }
@@ -692,7 +711,7 @@ class MapViewModel extends ChangeNotifier {
           _livePositionSub = Geolocator.getPositionStream(
             locationSettings: const LocationSettings(
               accuracy: LocationAccuracy.high,
-              distanceFilter: 8,
+              distanceFilter: 3,
             ),
           ).listen(
             (pos) async {
@@ -1150,9 +1169,44 @@ class MapViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> openAppBackgroundSettings() async {
+    await _deviceBridge.openAppDetailsSettings();
+  }
+
+  Future<void> syncAndLoadRemoteLogs({
+    String appVersion = AppConfig.defaultVersion,
+  }) async {
+    if (isDemoMode || _isSyncingRemoteLogs) return;
+    _isSyncingRemoteLogs = true;
+    notifyListeners();
+    try {
+      _debugLogs = await _storage.loadDebugLogs();
+      if (_debugLogs.isNotEmpty) {
+        final label = await _deviceBridge.getDeviceLabel();
+        await _debugLogRepository.upsertDeviceLogs(
+          deviceLabel: label,
+          appVersion: appVersion,
+          lines: _debugLogs,
+        );
+      }
+      _remoteDeviceLogs = await _debugLogRepository.fetchMyDeviceLogs();
+    } catch (_) {
+    } finally {
+      _isSyncingRemoteLogs = false;
+      notifyListeners();
+    }
+  }
+
   Future<void> clearLogs() async {
     await _storage.clearDebugLogs();
     _debugLogs = const [];
+    if (!isDemoMode) {
+      try {
+        final label = await _deviceBridge.getDeviceLabel();
+        await _debugLogRepository.deleteMyDeviceLogs(label);
+        _remoteDeviceLogs = await _debugLogRepository.fetchMyDeviceLogs();
+      } catch (_) {}
+    }
     notifyListeners();
   }
 
@@ -1184,6 +1238,8 @@ class MapViewModel extends ChangeNotifier {
     _selectedVehicle = null;
     _parkingsByVehicle = const {};
     _btBindings = const {};
+    _remoteDeviceLogs = const [];
+    _isSyncingRemoteLogs = false;
     _myPosition = null;
     _cachedLastUserPosition = null;
     _activeRoute = null;

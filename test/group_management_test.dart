@@ -30,12 +30,12 @@ void main() {
 
     await tester.enterText(find.byType(TextField), 'Moto Blanca');
     await tester.tap(find.byTooltip('Blanco'));
-    await tester.tap(find.byIcon(Icons.two_wheeler_rounded));
+    await tester.tap(find.byKey(const ValueKey('vehicle_icon_moto')));
     await tester.tap(find.text('Guardar'));
     await tester.pumpAndSettle();
 
     expect(find.text('Moto Blanca'), findsOneWidget);
-    expect(find.byIcon(Icons.two_wheeler_rounded), findsOneWidget);
+    expect(vm.vehicles.any((v) => v.name == 'Moto Blanca' && v.iconKey == 'moto'), isTrue);
 
     // Verifica que también abre y aplica el selector de color personalizado sin HEX
     await tester.tap(find.text('Añadir'));
@@ -71,5 +71,84 @@ void main() {
     expect(find.text('Coche Custom'), findsOneWidget);
     expect(vm.vehicles.last.name, 'Coche Custom');
     expect(vm.vehicles.last.colorHex, isNot('#FFFFFF'));
+  });
+
+  testWidgets('editar vehículo actualiza nombre, color e icono', (
+    WidgetTester tester,
+  ) async {
+    final vm = GroupViewModel(groupRepository: DemoGroupRepository());
+    await vm.loadAll();
+    addTearDown(vm.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GroupManagementView(
+          viewModel: vm,
+          currentUserId: DemoGroupRepository.demoUserId,
+          onSignOut: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Editar vehículo').first);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Editar vehículo'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text('Golf Gris'),
+      ),
+      findsOneWidget,
+    );
+
+    await tester.enterText(find.byType(TextField), 'Toyota Auris');
+    await tester.tap(find.byTooltip('Rojo'));
+    await tester.tap(find.byKey(const ValueKey('vehicle_icon_suv')));
+    await tester.tap(find.text('Guardar'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Toyota Auris'), findsOneWidget);
+    expect(find.text('Golf Gris'), findsNothing);
+    expect(vm.vehicles.first.name, 'Toyota Auris');
+    expect(vm.vehicles.first.iconKey, 'suv');
+    expect(vm.vehicles.first.colorHex.toUpperCase(), '#DC2626');
+  });
+
+  testWidgets('admin puede eliminar vehículos incluso cuando solo queda uno', (
+    WidgetTester tester,
+  ) async {
+    final vm = GroupViewModel(groupRepository: DemoGroupRepository());
+    await vm.loadAll();
+    addTearDown(vm.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GroupManagementView(
+          viewModel: vm,
+          currentUserId: DemoGroupRepository.demoUserId,
+          onSignOut: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final initialCount = vm.vehicles.length;
+    for (var i = 0; i < initialCount; i++) {
+      expect(find.byTooltip('Eliminar vehículo'), findsAtLeastNWidgets(1));
+      await tester.tap(find.byTooltip('Eliminar vehículo').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Eliminar'));
+      await tester.pumpAndSettle();
+    }
+
+    expect(vm.vehicles, isEmpty);
+    expect(
+      find.text(
+        'No hay vehículos en este grupo. Pulsa «Añadir» para crear uno.',
+      ),
+      findsOneWidget,
+    );
   });
 }
