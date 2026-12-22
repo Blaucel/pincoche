@@ -167,7 +167,7 @@ void main() {
     expect(saved?.photoBase64, base64Encode(samplePngBytes));
   });
 
-  testWidgets('MapDrawer muestra pie con versión 0.2.0, desarrollador Blaucel, De viaje (pausado) y diálogo Acerca de', (
+  testWidgets('MapDrawer muestra pie con versión 0.4.0, desarrollador Blaucel, De viaje (pausado) y diálogo Acerca de', (
     WidgetTester tester,
   ) async {
     await tester.pumpWidget(
@@ -179,15 +179,13 @@ void main() {
             showHistoryPins: true,
             isPaused: false,
             isListeningRealGps: false,
-            showGpsTesterOption: false,
-            showGpsTester: false,
+            showDeveloperMenuOption: false,
             appVersion: AppConfig.defaultVersion,
             onToggleHistoryPins: () {},
             onOpenHistory: () {},
             onRefreshParkings: () {},
             onTogglePrivacyPause: () {},
             onRequestOrEnableGps: () {},
-            onToggleGpsTester: () {},
             onOpenGroupManagement: () {},
             onScanQr: () {},
           ),
@@ -196,18 +194,18 @@ void main() {
     );
 
     expect(find.text('De viaje (pausado)'), findsOneWidget);
-    expect(find.text('pinCoche · v0.3.0'), findsOneWidget);
+    expect(find.text('pinCoche · v0.4.0'), findsOneWidget);
     expect(find.text('Desarrollado por Blaucel'), findsOneWidget);
 
-    await tester.tap(find.text('pinCoche · v0.3.0'));
+    await tester.tap(find.text('pinCoche · v0.4.0'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Versión 0.3.0'), findsOneWidget);
+    expect(find.text('Versión 0.4.0'), findsOneWidget);
     expect(find.text('Desarrollado por Blaucel'), findsNWidgets(2));
     await tester.tap(find.text('Cerrar'));
     await tester.pumpAndSettle();
 
     final pubspec = File('pubspec.yaml').readAsStringSync();
-    expect(pubspec, contains('version: 0.3.0+3'));
+    expect(pubspec, contains('version: 0.4.0+4'));
   });
 }

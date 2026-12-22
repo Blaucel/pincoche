@@ -13,6 +13,10 @@ class ParkingDetectorConfig {
     this.drivingStartSpeedMps = 4.2, // ~15.1 km/h
     this.urbanDrivingMinSpeedMps = 3.3, // ~11.9 km/h (trayectos urbanos)
     this.trafficResumeSpeedMps = 2.6, // ~9.4 km/h (atasco 10-20 km/h)
+    this.resumeFromCandidateClearSpeedMps = 5.5, // ~20 km/h (reanudación clara)
+    this.resumeFromCandidateConfirmDuration = const Duration(seconds: 8),
+    this.resumeFromCandidateDistanceM = 35.0,
+    this.resumeFromCandidateMaxAccuracyM = 25.0,
     this.walkingMaxSpeedMps = 1.55, // ~5.6 km/h (marcha humana o quieto)
     this.drivingConfirmDuration = const Duration(seconds: 12),
     this.urbanDrivingWindow = const Duration(seconds: 30),
@@ -26,6 +30,7 @@ class ParkingDetectorConfig {
     this.resumeDrivingConfirmDuration = const Duration(seconds: 20),
     this.bluetoothDisconnectConfirmDuration = const Duration(seconds: 15),
     this.maxAnchorUpdateDriftM = 12.0,
+    this.preferredAnchorAccuracyM = 15.0,
     this.requireConfirmationForSingleVehicle = true,
   });
 
@@ -38,6 +43,10 @@ class ParkingDetectorConfig {
   final double drivingStartSpeedMps;
   final double urbanDrivingMinSpeedMps;
   final double trafficResumeSpeedMps;
+  final double resumeFromCandidateClearSpeedMps;
+  final Duration resumeFromCandidateConfirmDuration;
+  final double resumeFromCandidateDistanceM;
+  final double resumeFromCandidateMaxAccuracyM;
   final double walkingMaxSpeedMps;
   final Duration drivingConfirmDuration;
   final Duration urbanDrivingWindow;
@@ -51,6 +60,7 @@ class ParkingDetectorConfig {
   final Duration resumeDrivingConfirmDuration;
   final Duration bluetoothDisconnectConfirmDuration;
   final double maxAnchorUpdateDriftM;
+  final double preferredAnchorAccuracyM;
   final bool requireConfirmationForSingleVehicle;
 }
 
@@ -77,6 +87,7 @@ class ParkingDetectorEngine {
   DateTime? _recentPromptedAt;
   List<VehicleSnapshot> _recentPromptCandidates = const [];
   DateTime? _resumeDrivingSince;
+  DateTime? _resumeCandidateSince;
   bool _hasObservedReportedSpeed = false;
 
   // Bluetooth autorizado (anula falsos positivos GPS para ese vehículo)
@@ -240,15 +251,46 @@ class ParkingDetectorEngine {
         return const TrackerNoEffect();
 
       case ParkingTrackerState.parkingCandidate:
-        if (effectiveSpeed >= config.trafficResumeSpeedMps ||
+        final resumingSpeed =
+            effectiveSpeed >= config.trafficResumeSpeedMps ||
             (motionHint == MotionHint.inVehicle &&
-                effectiveSpeed >= config.drivingStartSpeedMps)) {
-          _state = ParkingTrackerState.driving;
-          _lastDrivingSample = sample;
-          _parkingCandidateSince = null;
-          _initialStopAnchor = null;
-          _candidateAnchor = null;
-          return const TrackerNoEffect();
+                effectiveSpeed >= config.drivingStartSpeedMps);
+
+        if (resumingSpeed) {
+          final isAccurate =
+              sample.accuracyM <= config.resumeFromCandidateMaxAccuracyM;
+          final clearHighSpeed =
+              isAccurate &&
+              effectiveSpeed >= config.resumeFromCandidateClearSpeedMps;
+          final anchorForDist = _initialStopAnchor;
+          final movedFarFromStop =
+              isAccurate &&
+              anchorForDist != null &&
+              GeoUtils.distanceMeters(
+                    anchorForDist.latitude,
+                    anchorForDist.longitude,
+                    sample.latitude,
+                    sample.longitude,
+                  ) >=
+                  config.resumeFromCandidateDistanceM;
+
+          _resumeCandidateSince ??= sample.timestamp;
+          final sustained =
+              sample.timestamp.difference(_resumeCandidateSince!) >=
+              config.resumeFromCandidateConfirmDuration;
+
+          if (clearHighSpeed || movedFarFromStop || sustained) {
+            _state = ParkingTrackerState.driving;
+            _lastDrivingSample =
+                isAccurate ? sample : (_lastDrivingSample ?? sample);
+            _parkingCandidateSince = null;
+            _initialStopAnchor = null;
+            _candidateAnchor = null;
+            _resumeCandidateSince = null;
+            return const TrackerNoEffect();
+          }
+        } else if (effectiveSpeed <= config.walkingMaxSpeedMps) {
+          _resumeCandidateSince = null;
         }
 
         final initial = _initialStopAnchor;
@@ -263,7 +305,8 @@ class ParkingDetectorEngine {
             sample.longitude,
           );
           // Solo mejoramos la precisión si estamos a < 12 m del punto inicial
-          // y la precisión GPS nueva es estrictamente mejor.
+          // y la precisión GPS nueva es estrictamente mejor (nunca se sustituye
+          // un ancla buena por un rebote impreciso).
           if (driftFromInitial < config.maxAnchorUpdateDriftM &&
               sample.accuracyM < currentAnchor.accuracyM) {
             _candidateAnchor = sample;
@@ -506,14 +549,33 @@ class ParkingDetectorEngine {
     _parkingCandidateSince = null;
     _initialStopAnchor = null;
     _candidateAnchor = null;
+    _resumeCandidateSince = null;
     clearResumeWindow();
   }
 
   void _enterParkingCandidate(LocationSample sample) {
     _state = ParkingTrackerState.parkingCandidate;
     _parkingCandidateSince = sample.timestamp;
-    _initialStopAnchor = sample;
-    _candidateAnchor = sample;
+    _resumeCandidateSince = null;
+    final lastDrive = _lastDrivingSample;
+    // Evitar sustituir una parada precisa (p. ej. ±4 m) por un rebote impreciso (±21 m)
+    // al entrar en un edificio justo al detenernos.
+    if (lastDrive != null &&
+        sample.accuracyM > config.preferredAnchorAccuracyM &&
+        lastDrive.accuracyM <= config.preferredAnchorAccuracyM &&
+        GeoUtils.distanceMeters(
+              lastDrive.latitude,
+              lastDrive.longitude,
+              sample.latitude,
+              sample.longitude,
+            ) <=
+            25.0) {
+      _initialStopAnchor = lastDrive;
+      _candidateAnchor = lastDrive;
+    } else {
+      _initialStopAnchor = sample;
+      _candidateAnchor = sample;
+    }
   }
 
   bool _hasTraveledUrbanTripDistance(LocationSample sample) {
@@ -802,6 +864,7 @@ class ParkingDetectorEngine {
     _candidateAnchor = null;
     _lastDrivingSample = null;
     _tripStartedAt = null;
+    _resumeCandidateSince = null;
   }
 
   Map<String, dynamic> toJson() => {
@@ -821,6 +884,7 @@ class ParkingDetectorEngine {
     'recent_prompt_candidates':
         _recentPromptCandidates.map((v) => v.toJson()).toList(),
     'resume_driving_since': _resumeDrivingSince?.toIso8601String(),
+    'resume_candidate_since': _resumeCandidateSince?.toIso8601String(),
     'has_observed_reported_speed': _hasObservedReportedSpeed,
     'active_bluetooth_vehicle_id': _activeBluetoothVehicleId,
     'bt_disconnected_since': _btDisconnectedSince?.toIso8601String(),
@@ -871,6 +935,7 @@ class ParkingDetectorEngine {
         .toList();
 
     _resumeDrivingSince = parseTime('resume_driving_since');
+    _resumeCandidateSince = parseTime('resume_candidate_since');
     _hasObservedReportedSpeed =
         (json['has_observed_reported_speed'] as bool?) ?? false;
     _activeBluetoothVehicleId = json['active_bluetooth_vehicle_id'] as String?;

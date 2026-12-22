@@ -328,8 +328,9 @@ class NotificationService {
       longitude: pending.longitude,
     );
 
-    final ready = await SupabaseService.initialize();
-    if (!ready || SupabaseService.client.auth.currentUser == null) {
+    final ready = await SupabaseService.initialize(isBackgroundIsolate: true);
+    final hasSession = ready && await SupabaseService.ensureFreshSession();
+    if (!hasSession || SupabaseService.client.auth.currentUser == null) {
       if (AppConfig.demoMode) {
         await _notifyBackgroundConfirmationResolved(storage);
         _vehiclePickedController.add(vehicleId);

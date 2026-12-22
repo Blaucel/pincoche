@@ -15,11 +15,11 @@ class MapDrawer extends StatelessWidget {
     required this.showHistoryPins,
     required this.isPaused,
     required this.isListeningRealGps,
-    required this.showGpsTesterOption,
-    required this.showGpsTester,
+    this.showDeveloperMenuOption = false,
     required this.appVersion,
     this.hasBackgroundPermission = true,
     this.isIgnoringBatteryOptimizations = true,
+    this.missingPermissionsCount = 0,
     this.isDemoMode = false,
     required this.onToggleHistoryPins,
     required this.onOpenHistory,
@@ -27,8 +27,9 @@ class MapDrawer extends StatelessWidget {
     required this.onTogglePrivacyPause,
     required this.onRequestOrEnableGps,
     this.onRequestBatteryOptimization,
+    this.onOpenPermissionsStatus,
     this.onOpenAppBackgroundSettings,
-    required this.onToggleGpsTester,
+    this.onOpenDeveloperMenu,
     required this.onOpenGroupManagement,
     required this.onScanQr,
   });
@@ -38,11 +39,11 @@ class MapDrawer extends StatelessWidget {
   final bool showHistoryPins;
   final bool isPaused;
   final bool isListeningRealGps;
-  final bool showGpsTesterOption;
-  final bool showGpsTester;
+  final bool showDeveloperMenuOption;
   final String appVersion;
   final bool hasBackgroundPermission;
   final bool isIgnoringBatteryOptimizations;
+  final int missingPermissionsCount;
   final bool isDemoMode;
   final VoidCallback onToggleHistoryPins;
   final VoidCallback onOpenHistory;
@@ -50,8 +51,9 @@ class MapDrawer extends StatelessWidget {
   final VoidCallback onTogglePrivacyPause;
   final VoidCallback onRequestOrEnableGps;
   final VoidCallback? onRequestBatteryOptimization;
+  final VoidCallback? onOpenPermissionsStatus;
   final VoidCallback? onOpenAppBackgroundSettings;
-  final VoidCallback onToggleGpsTester;
+  final VoidCallback? onOpenDeveloperMenu;
   final VoidCallback onOpenGroupManagement;
   final VoidCallback onScanQr;
 
@@ -287,6 +289,35 @@ class MapDrawer extends StatelessWidget {
                       onRequestOrEnableGps();
                     },
                   ),
+                  if (onOpenPermissionsStatus != null)
+                    ListTile(
+                      leading: Icon(
+                        missingPermissionsCount == 0
+                            ? Icons.verified_user_rounded
+                            : Icons.admin_panel_settings_rounded,
+                        color: missingPermissionsCount == 0
+                            ? const Color(0xFF15803D)
+                            : const Color(0xFFB45309),
+                      ),
+                      title: const Text('Estado de permisos y GPS'),
+                      subtitle: Text(
+                        missingPermissionsCount == 0
+                            ? (isDemoMode || kIsWeb
+                                ? 'Modo Web / Demo'
+                                : 'Todo configurado correctamente')
+                            : '$missingPermissionsCount ajuste(s) pendiente(s)',
+                      ),
+                      trailing: missingPermissionsCount == 0
+                          ? null
+                          : Badge(
+                              label: Text('$missingPermissionsCount'),
+                              backgroundColor: colors.error,
+                            ),
+                      onTap: () {
+                        Navigator.pop(context);
+                        onOpenPermissionsStatus!();
+                      },
+                    ),
                   if (!kIsWeb &&
                       !isDemoMode &&
                       onOpenAppBackgroundSettings != null)
@@ -301,12 +332,15 @@ class MapDrawer extends StatelessWidget {
                         onOpenAppBackgroundSettings!();
                       },
                     ),
-                  if (showGpsTesterOption)
-                    SwitchListTile(
-                      secondary: const Icon(Icons.science_rounded),
-                      title: const Text('Panel de pruebas GPS'),
-                      value: showGpsTester,
-                      onChanged: (_) => onToggleGpsTester(),
+                  if (showDeveloperMenuOption && onOpenDeveloperMenu != null)
+                    ListTile(
+                      leading: const Icon(Icons.bug_report_rounded),
+                      title: const Text('Menú de desarrollador'),
+                      subtitle: const Text('Probar modales y avisos'),
+                      onTap: () {
+                        Navigator.pop(context);
+                        onOpenDeveloperMenu!();
+                      },
                     ),
                   const Divider(),
                   const Padding(

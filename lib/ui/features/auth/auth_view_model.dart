@@ -75,11 +75,15 @@ class AuthViewModel extends ChangeNotifier {
   bool _isLoading = false;
   bool get isLoading => _isLoading;
 
+  bool _lastSignOutWasExplicit = false;
+  bool get lastSignOutWasExplicit => _lastSignOutWasExplicit;
+
   String? _errorMessage;
   String? get errorMessage => _errorMessage;
 
   void enterDemoMode() {
     if (!kDebugMode && !AppConfig.demoMode) return;
+    _lastSignOutWasExplicit = false;
     _isDemoSignedIn = true;
     _errorMessage = null;
     notifyListeners();
@@ -88,6 +92,7 @@ class AuthViewModel extends ChangeNotifier {
   Future<void> signInWithGoogle() async {
     _isLoading = true;
     _errorMessage = null;
+    _lastSignOutWasExplicit = false;
     notifyListeners();
 
     try {
@@ -105,6 +110,7 @@ class AuthViewModel extends ChangeNotifier {
   }
 
   Future<void> signOut() async {
+    _lastSignOutWasExplicit = true;
     if (_isDemoSignedIn) {
       _isDemoSignedIn = false;
       _errorMessage = null;

@@ -24,6 +24,71 @@ class TrackingStorageService {
   static const _kWakeLockActiveKey = 'pincoche_wakelock_active';
   static const _kWakeLockRenewKey = 'pincoche_wakelock_renew_ms';
   static const _kDeviceModelKey = 'pincoche_device_model';
+  static const _kActivityPermGrantedKey = 'pincoche_activity_perm_granted';
+
+  static final RegExp _singleSyncLineRe = RegExp(
+    r'^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\] Sincronización en segundo plano: (\d+) vehículos actualizados\.$',
+  );
+  static final RegExp _summarySyncLineRe = RegExp(
+    r'^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\] Sincronización en segundo plano: (\d+) vehículos actualizados \((\d+) veces · desde \[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\] hasta \[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]\)\.$',
+  );
+  static final RegExp _syncMessageRe = RegExp(
+    r'^Sincronización en segundo plano: (\d+) vehículos actualizados\.$',
+  );
+
+  /// Compacta líneas consecutivas idénticas de sincronización periódica en un
+  /// único resumen `desde [...] hasta [...]` para mantener los logs legibles.
+  static List<String> compactConsecutiveSyncLogs(List<String> rawLogs) {
+    if (rawLogs.length < 2) return List<String>.from(rawLogs);
+    final result = <String>[];
+    for (final line in rawLogs) {
+      final parsed = _parseSyncLine(line);
+      if (parsed == null) {
+        result.add(line);
+        continue;
+      }
+      if (result.isEmpty) {
+        result.add(line);
+        continue;
+      }
+      final prevParsed = _parseSyncLine(result.last);
+      if (prevParsed != null && prevParsed.vehicleCount == parsed.vehicleCount) {
+        // Los logs están ordenados de más reciente (índice 0) a más antiguo.
+        final newestTs = prevParsed.latestTs;
+        final oldestTs = parsed.earliestTs;
+        final totalCount = prevParsed.count + parsed.count;
+        result[result.length - 1] =
+            '[$newestTs] Sincronización en segundo plano: ${parsed.vehicleCount} vehículos actualizados ($totalCount veces · desde [$oldestTs] hasta [$newestTs]).';
+      } else {
+        result.add(line);
+      }
+    }
+    return result;
+  }
+
+  static ({String vehicleCount, int count, String earliestTs, String latestTs})?
+      _parseSyncLine(String line) {
+    final summary = _summarySyncLineRe.firstMatch(line);
+    if (summary != null) {
+      return (
+        vehicleCount: summary.group(2)!,
+        count: int.tryParse(summary.group(3)!) ?? 1,
+        earliestTs: summary.group(4)!,
+        latestTs: summary.group(5)!,
+      );
+    }
+    final single = _singleSyncLineRe.firstMatch(line);
+    if (single != null) {
+      final ts = single.group(1)!;
+      return (
+        vehicleCount: single.group(2)!,
+        count: 1,
+        earliestTs: ts,
+        latestTs: ts,
+      );
+    }
+    return null;
+  }
 
   Future<SharedPreferences> _prefs({bool reload = true}) async {
     final prefs = await SharedPreferences.getInstance();
@@ -191,7 +256,9 @@ class TrackingStorageService {
 
   Future<List<String>> loadDebugLogs() async {
     final prefs = await _prefs();
-    return prefs.getStringList(_kDebugLogKey) ?? const [];
+    return compactConsecutiveSyncLogs(
+      prefs.getStringList(_kDebugLogKey) ?? const [],
+    );
   }
 
   Future<void> appendDebugLog(String message) async {
@@ -202,16 +269,37 @@ class TrackingStorageService {
     final stamp =
         '${now.year}-${two(now.month)}-${two(now.day)} '
         '${two(now.hour)}:${two(now.minute)}:${two(now.second)}';
-    logs.insert(0, '[$stamp] $message');
-    if (logs.length > 300) {
-      logs.removeRange(300, logs.length);
+
+    final syncMatch = _syncMessageRe.firstMatch(message);
+    if (syncMatch != null && logs.isNotEmpty) {
+      final vehicleCount = syncMatch.group(1)!;
+      final prevParsed = _parseSyncLine(logs.first);
+      if (prevParsed != null && prevParsed.vehicleCount == vehicleCount) {
+        final totalCount = prevParsed.count + 1;
+        logs[0] =
+            '[$stamp] Sincronización en segundo plano: $vehicleCount vehículos actualizados ($totalCount veces · desde [${prevParsed.earliestTs}] hasta [$stamp]).';
+        await prefs.setStringList(_kDebugLogKey, logs);
+        return;
+      }
     }
+
+    logs.insert(0, '[$stamp] $message');
     await prefs.setStringList(_kDebugLogKey, logs);
   }
 
   Future<void> clearDebugLogs() async {
     final prefs = await _prefs(reload: false);
     await prefs.remove(_kDebugLogKey);
+  }
+
+  Future<bool> isActivityRecognitionGranted() async {
+    final prefs = await _prefs();
+    return prefs.getBool(_kActivityPermGrantedKey) ?? false;
+  }
+
+  Future<void> setActivityRecognitionGranted(bool granted) async {
+    final prefs = await _prefs(reload: false);
+    await prefs.setBool(_kActivityPermGrantedKey, granted);
   }
 
   Future<void> setDrivingWakeLock(bool active) async {

@@ -1,7 +1,9 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter_activity_recognition/flutter_activity_recognition.dart' as ar;
 import 'package:geolocator/geolocator.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../core/config/app_config.dart';
@@ -14,6 +16,7 @@ import '../../../data/services/notification_service.dart';
 import '../../../data/services/reverse_geocoding_service.dart';
 import '../../../data/services/tracking_storage_service.dart';
 import '../../../data/services/walking_route_service.dart';
+import '../../../domain/models/device_permissions_status.dart';
 import '../../../domain/models/parking_detection.dart';
 import '../../../domain/models/parking_location.dart';
 import '../../../domain/models/vehicle.dart';
@@ -87,6 +90,8 @@ class MapViewModel extends ChangeNotifier {
   bool _isBusy = false;
   bool get isBusy => _isBusy;
 
+  bool _disposed = false;
+
   bool _hasLocationPermission = false;
   bool get hasLocationPermission => _hasLocationPermission;
 
@@ -95,6 +100,9 @@ class MapViewModel extends ChangeNotifier {
 
   bool _isIgnoringBatteryOptimizations = true;
   bool get isIgnoringBatteryOptimizations => _isIgnoringBatteryOptimizations;
+
+  DevicePermissionsStatus _permissionsStatus = const DevicePermissionsStatus();
+  DevicePermissionsStatus get permissionsStatus => _permissionsStatus;
 
   bool _isBackgroundTrackingActive = false;
   bool get isBackgroundTrackingActive => _isBackgroundTrackingActive;
@@ -115,8 +123,8 @@ class MapViewModel extends ChangeNotifier {
   bool _isSyncingRemoteLogs = false;
   bool get isSyncingRemoteLogs => _isSyncingRemoteLogs;
 
-  bool _showGpsTester = false;
-  bool get showGpsTester => _showGpsTester;
+  bool _persistTestModalsToDb = false;
+  bool get persistTestModalsToDb => _persistTestModalsToDb;
 
   bool _isSimulatingDrive = false;
   bool get isSimulatingDrive => _isSimulatingDrive;
@@ -137,6 +145,7 @@ class MapViewModel extends ChangeNotifier {
   String? get statusMessage => _statusMessage;
 
   ({double lat, double lon})? _pendingCameraTarget;
+  double? _pendingCameraZoom;
   ({double minLat, double minLon, double maxLat, double maxLon})?
       _pendingCameraBounds;
 
@@ -158,6 +167,12 @@ class MapViewModel extends ChangeNotifier {
     final target = _pendingCameraTarget;
     _pendingCameraTarget = null;
     return target;
+  }
+
+  double? consumePendingCameraZoom() {
+    final zoom = _pendingCameraZoom;
+    _pendingCameraZoom = null;
+    return zoom;
   }
 
   ({double minLat, double minLon, double maxLat, double maxLon})?
@@ -222,6 +237,7 @@ class MapViewModel extends ChangeNotifier {
         _trackingService.onEvent('pendingConfirmation').listen((_) async {
       _pendingConfirmation = await _storage.loadPendingConfirmation();
       _debugLogs = await _storage.loadDebugLogs();
+      focusPendingConfirmation();
       notifyListeners();
     });
     _bgPendingClearedSub ??= _trackingService
@@ -251,6 +267,9 @@ class MapViewModel extends ChangeNotifier {
           started || await _trackingService.isRunning();
     } else {
       _isBackgroundTrackingActive = false;
+    }
+    if (_pendingConfirmation != null) {
+      focusPendingConfirmation();
     }
     notifyListeners();
   }
@@ -301,9 +320,43 @@ class MapViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  void toggleGpsTester() {
-    _showGpsTester = !_showGpsTester;
+  void setPersistTestModalsToDb(bool value) {
+    _persistTestModalsToDb = value;
     notifyListeners();
+  }
+
+  void focusPendingConfirmation() {
+    final pending = _pendingConfirmation;
+    if (pending == null) return;
+    _pendingCameraTarget = (lat: pending.latitude, lon: pending.longitude);
+    _pendingCameraZoom = 17.6;
+    notifyListeners();
+  }
+
+  Future<void> updatePendingConfirmationLocation({
+    required double latitude,
+    required double longitude,
+  }) async {
+    final pending = _pendingConfirmation;
+    if (pending == null) return;
+    final resolvedAddress = await _geocodingService.reverseGeocode(
+      latitude: latitude,
+      longitude: longitude,
+    );
+    final updated = pending.copyWith(
+      latitude: latitude,
+      longitude: longitude,
+      accuracyM: 5.0,
+      addressLabel: resolvedAddress,
+    );
+    _pendingConfirmation = updated;
+    await _storage.savePendingConfirmation(updated);
+    await _storage.appendDebugLog(
+      '${updated.isTest ? '[TEST MODALES] ' : ''}Punto pendiente ajustado manualmente'
+      '${resolvedAddress != null ? ' ($resolvedAddress)' : ''}.',
+    );
+    _debugLogs = await _storage.loadDebugLogs();
+    focusPendingConfirmation();
   }
 
   List<VehicleSnapshot> _buildVehicleSnapshots() {
@@ -538,6 +591,7 @@ class MapViewModel extends ChangeNotifier {
         );
         _pendingConfirmation = enriched;
         _debugLogs = await _storage.loadDebugLogs();
+        focusPendingConfirmation();
         await NotificationService.showAmbiguousParkingPrompt(enriched);
       case TrackerResumeTripEffect():
         _pendingConfirmation = null;
@@ -641,6 +695,7 @@ class MapViewModel extends ChangeNotifier {
 
   Future<void> onAppResumed() async {
     await refreshPermissionState();
+    _pendingConfirmation = await _storage.loadPendingConfirmation();
     if (!_isPaused && _hasLocationPermission) {
       final started = await _trackingService.startIfPermitted();
       _isBackgroundTrackingActive =
@@ -649,6 +704,107 @@ class MapViewModel extends ChangeNotifier {
       _isBackgroundTrackingActive = false;
     }
     await refreshParkings();
+    if (_pendingConfirmation != null) {
+      focusPendingConfirmation();
+    }
+  }
+
+  Future<void> refreshPermissionsDiagnostics() async {
+    if (kIsWeb || isDemoMode) {
+      _permissionsStatus = DevicePermissionsStatus(
+        isPaused: _isPaused,
+        isWebOrDemo: true,
+      );
+      notifyListeners();
+      return;
+    }
+
+    var locationServiceEnabled = true;
+    var fineGranted = _hasLocationPermission;
+    var coarseGranted = _hasLocationPermission;
+    var backgroundGranted = _hasBackgroundPermission;
+    var ignoringBattery = _isIgnoringBatteryOptimizations;
+    var activityGranted = await _storage.isActivityRecognitionGranted();
+    var notificationsGranted = true;
+    var btGranted = true;
+
+    try {
+      final native = await _deviceBridge.getPermissionDiagnostics();
+      if (native != null) {
+        locationServiceEnabled = native['locationServiceEnabled'] ?? true;
+        fineGranted = native['fineLocationGranted'] ?? false;
+        coarseGranted = native['coarseLocationGranted'] ?? false;
+        backgroundGranted = native['backgroundLocationGranted'] ?? false;
+        ignoringBattery = native['ignoringBatteryOptimizations'] ?? true;
+        activityGranted = native['activityRecognitionGranted'] ?? false;
+        notificationsGranted = native['notificationsGranted'] ?? true;
+        btGranted = native['bluetoothConnectGranted'] ?? true;
+      } else {
+        locationServiceEnabled = await Geolocator.isLocationServiceEnabled();
+        final perm = await Geolocator.checkPermission();
+        coarseGranted =
+            perm == LocationPermission.whileInUse ||
+            perm == LocationPermission.always;
+        fineGranted = coarseGranted;
+        if (coarseGranted) {
+          try {
+            final acc = await Geolocator.getLocationAccuracy();
+            fineGranted = acc == LocationAccuracyStatus.precise;
+          } catch (_) {}
+        }
+        backgroundGranted = perm == LocationPermission.always;
+        ignoringBattery = await _deviceBridge.isIgnoringBatteryOptimizations();
+        try {
+          final act =
+              await ar.FlutterActivityRecognition.instance.checkPermission();
+          activityGranted = act == ar.ActivityPermission.GRANTED;
+        } catch (_) {
+          final s = await Permission.activityRecognition.status;
+          activityGranted = s.isGranted || s.isLimited;
+        }
+        final notif = await Permission.notification.status;
+        notificationsGranted = notif.isGranted || notif.isLimited;
+        final bt = await Permission.bluetoothConnect.status;
+        btGranted = bt.isGranted || bt.isLimited;
+      }
+    } catch (_) {}
+
+    if (_disposed) return;
+    await _storage.setActivityRecognitionGranted(activityGranted);
+    final running = await _trackingService.isRunning();
+    if (_disposed) return;
+    _hasLocationPermission = fineGranted || coarseGranted;
+    _hasBackgroundPermission = backgroundGranted;
+    _isIgnoringBatteryOptimizations = ignoringBattery;
+    _isBackgroundTrackingActive = running;
+
+    _permissionsStatus = DevicePermissionsStatus(
+      locationServiceEnabled: locationServiceEnabled,
+      fineLocationGranted: fineGranted,
+      coarseLocationGranted: coarseGranted,
+      backgroundLocationGranted: backgroundGranted,
+      ignoringBatteryOptimizations: ignoringBattery,
+      activityRecognitionGranted: activityGranted,
+      notificationsGranted: notificationsGranted,
+      bluetoothConnectGranted: btGranted,
+      hasAnyBluetoothBinding: _btBindings.isNotEmpty,
+      isBackgroundServiceRunning: running,
+      isPaused: _isPaused,
+      isWebOrDemo: false,
+    );
+    notifyListeners();
+  }
+
+  Future<void> openLocationSettings() => _deviceBridge.openLocationSettings();
+
+  Future<void> openNotificationSettings() =>
+      _deviceBridge.openNotificationSettings();
+
+  Future<void> restartBackgroundService() async {
+    await _trackingService.stop();
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    await _trackingService.startIfPermitted();
+    await refreshPermissionsDiagnostics();
   }
 
   Future<void> refreshPermissionState() async {
@@ -658,8 +814,14 @@ class MapViewModel extends ChangeNotifier {
     _hasBackgroundPermission = perm == LocationPermission.always;
     _isIgnoringBatteryOptimizations =
         await _deviceBridge.isIgnoringBatteryOptimizations();
-    if (!kIsWeb && !isDemoMode && !_isPaused && _hasLocationPermission) {
+    if (isDemoMode) {
+      _permissionsStatus = DevicePermissionsStatus(
+        isPaused: _isPaused,
+        isWebOrDemo: true,
+      );
+    } else if (!kIsWeb && !_isPaused && _hasLocationPermission) {
       _isBackgroundTrackingActive = await _trackingService.isRunning();
+      unawaited(refreshPermissionsDiagnostics());
     } else {
       _isBackgroundTrackingActive = false;
     }
@@ -975,8 +1137,64 @@ class MapViewModel extends ChangeNotifier {
     }
   }
 
-  Future<void> triggerDemoMultiVehiclePrompt() async {
-    if (_vehicles.isEmpty) return;
+  ({double lat, double lon}) _referenceTestCoordinates() {
+    final latest = selectedLatestParking;
+    if (latest != null) {
+      // Ligeramente desplazado (~35 m) para apreciar el centrado y el aura pulsante.
+      return (lat: latest.latitude + 0.00032, lon: latest.longitude + 0.00022);
+    }
+    final userLoc = initialUserLocation;
+    if (userLoc != null) {
+      return (lat: userLoc.latitude, lon: userLoc.longitude);
+    }
+    return (lat: 40.42250, lon: -3.68600);
+  }
+
+  Future<void> triggerTestSingleVehiclePrompt() async {
+    final baseVehicle = _selectedVehicle ?? _vehicles.firstOrNull;
+    if (baseVehicle == null) {
+      _statusMessage = 'Añade primero un vehículo para probar este modal.';
+      notifyListeners();
+      return;
+    }
+    final coords = _referenceTestCoordinates();
+    final address = await _geocodingService.reverseGeocode(
+      latitude: coords.lat,
+      longitude: coords.lon,
+    );
+    final confirmation = PendingParkingConfirmation(
+      id: 'test_single_${DateTime.now().millisecondsSinceEpoch}',
+      latitude: coords.lat,
+      longitude: coords.lon,
+      accuracyM: 6.0,
+      parkedAt: DateTime.now(),
+      candidateVehicles: [
+        VehicleSnapshot(
+          id: baseVehicle.id,
+          name: baseVehicle.name,
+          colorHex: baseVehicle.colorHex,
+          iconKey: baseVehicle.iconKey,
+          lastLatitude: selectedLatestParking?.latitude,
+          lastLongitude: selectedLatestParking?.longitude,
+        ),
+      ],
+      addressLabel: address ?? 'Ubicación de prueba',
+      locationNote: '[TEST MODALES] Confirmación de 1 vehículo',
+      isTest: true,
+    );
+    await _storage.savePendingConfirmation(confirmation);
+    await _storage.appendDebugLog(
+      '[TEST MODALES] Lanzada confirmación de 1 vehículo (${baseVehicle.name}).',
+    );
+    _pendingConfirmation = confirmation;
+    _debugLogs = await _storage.loadDebugLogs();
+    focusPendingConfirmation();
+    await NotificationService.showAmbiguousParkingPrompt(confirmation);
+    notifyListeners();
+  }
+
+  Future<void> triggerTestMultiVehiclePrompt() async {
+    final coords = _referenceTestCoordinates();
     final candidates = _vehicles.take(3).map((v) {
       final latest = (_parkingsByVehicle[v.id] ?? const []).firstOrNull;
       return VehicleSnapshot(
@@ -989,27 +1207,92 @@ class MapViewModel extends ChangeNotifier {
       );
     }).toList();
 
+    if (candidates.length < 2) {
+      candidates.add(
+        const VehicleSnapshot(
+          id: 'test-dummy-suv',
+          name: 'SUV Blanco (prueba)',
+          colorHex: '#FFFFFF',
+          iconKey: 'suv',
+        ),
+      );
+    }
+    if (candidates.length < 3) {
+      candidates.add(
+        const VehicleSnapshot(
+          id: 'test-dummy-moto',
+          name: 'Moto Naranja (prueba)',
+          colorHex: '#EA580C',
+          iconKey: 'moto',
+        ),
+      );
+    }
+
+    final address = await _geocodingService.reverseGeocode(
+      latitude: coords.lat,
+      longitude: coords.lon,
+    );
     final confirmation = PendingParkingConfirmation(
-      id: 'demo_${DateTime.now().millisecondsSinceEpoch}',
-      latitude: 40.42250,
-      longitude: -3.68600,
+      id: 'test_multi_${DateTime.now().millisecondsSinceEpoch}',
+      latitude: coords.lat,
+      longitude: coords.lon,
       accuracyM: 6.0,
       parkedAt: DateTime.now(),
       candidateVehicles: candidates,
+      addressLabel: address ?? 'Ubicación de prueba',
+      locationNote: '[TEST MODALES] Conflicto entre varios vehículos',
+      isTest: true,
     );
     await _storage.savePendingConfirmation(confirmation);
     await _storage.appendDebugLog(
-      'Demo: varios coches en la misma zona (${candidates.length}), esperando selección.',
+      '[TEST MODALES] Lanzada confirmación de ${candidates.length} vehículos.',
     );
     _pendingConfirmation = confirmation;
     _debugLogs = await _storage.loadDebugLogs();
+    focusPendingConfirmation();
     await NotificationService.showAmbiguousParkingPrompt(confirmation);
     notifyListeners();
   }
 
+  Future<void> triggerTestAutoParkedNotice() async {
+    final name = _selectedVehicle?.name ?? 'Vehículo de prueba';
+    await _storage.appendDebugLog(
+      '[TEST MODALES] Lanzado aviso automático de aparcamiento ($name).',
+    );
+    _debugLogs = await _storage.loadDebugLogs();
+    await NotificationService.showAutoParkedNotice('[PRUEBA] $name');
+    _statusMessage = '[TEST MODALES] Aviso automático mostrado para $name.';
+    notifyListeners();
+  }
+
+  Future<void> triggerDemoMultiVehiclePrompt() =>
+      triggerTestMultiVehiclePrompt();
+
   Future<void> resolvePendingConfirmation(String vehicleId) async {
     final pending = _pendingConfirmation;
     if (pending == null) return;
+
+    final matchedName = pending.candidateVehicles
+        .where((v) => v.id == vehicleId)
+        .firstOrNull
+        ?.name ??
+        'Vehículo';
+
+    if (pending.isTest && !_persistTestModalsToDb) {
+      _foregroundDetector.clearResumeWindow();
+      await _storage.savePendingConfirmation(null);
+      await NotificationService.cancelAmbiguousPrompt();
+      await _trackingService.notifyConfirmationResolved();
+      await _storage.appendDebugLog(
+        '[TEST MODALES] Confirmado "$matchedName" (sin guardar en Supabase).',
+      );
+      _pendingConfirmation = null;
+      _debugLogs = await _storage.loadDebugLogs();
+      _statusMessage =
+          '[TEST MODALES] Confirmación de $matchedName probada sin alterar datos reales.';
+      notifyListeners();
+      return;
+    }
 
     _isBusy = true;
     notifyListeners();
@@ -1026,10 +1309,18 @@ class MapViewModel extends ChangeNotifier {
       await _storage.savePendingConfirmation(null);
       await NotificationService.cancelAmbiguousPrompt();
       await _trackingService.notifyConfirmationResolved();
+      if (pending.isTest) {
+        await _storage.appendDebugLog(
+          '[TEST MODALES] Confirmado "$matchedName" (guardado real en Supabase).',
+        );
+      }
       _pendingConfirmation = null;
       _pendingCameraTarget = (lat: pending.latitude, lon: pending.longitude);
+      _pendingCameraZoom = 17.0;
       await refreshParkings();
-      _statusMessage = 'Aparcamiento asignado correctamente.';
+      _statusMessage = pending.isTest
+          ? '[TEST MODALES] Aparcamiento de prueba guardado para $matchedName.'
+          : 'Aparcamiento asignado correctamente.';
     } catch (e) {
       _statusMessage = ErrorFormatter.friendlyMessage(
         e,
@@ -1042,17 +1333,19 @@ class MapViewModel extends ChangeNotifier {
   }
 
   Future<void> dismissPendingConfirmation() async {
+    final pending = _pendingConfirmation;
+    final prefix = pending?.isTest == true ? '[TEST MODALES] ' : '';
     _foregroundDetector.clearResumeWindow();
     await _storage.savePendingConfirmation(null);
     await _storage.appendDebugLog(
-      'Descartado: no se ha cogido ningún vehículo.',
+      '${prefix}Descartado: no se ha cogido ningún vehículo.',
     );
     await NotificationService.cancelAmbiguousPrompt();
     await _trackingService.notifyConfirmationResolved();
     _pendingConfirmation = null;
     _debugLogs = await _storage.loadDebugLogs();
     _statusMessage =
-        'Descartado: no se ha modificado la ubicación de ningún vehículo.';
+        '${prefix}Descartado: no se ha modificado la ubicación de ningún vehículo.';
     notifyListeners();
   }
 
@@ -1210,8 +1503,9 @@ class MapViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Limpia todo el estado en memoria, detiene el servicio GPS y borra los datos locales al cerrar sesión.
-  Future<void> clearSession() async {
+  /// Limpia el estado en memoria. Solo detiene el servicio y borra los datos locales
+  /// cuando [wipeLocalData] es `true` (cierre de sesión explícito).
+  Future<void> clearSession({bool wipeLocalData = true}) async {
     await _livePositionSub?.cancel();
     _livePositionSub = null;
     await _bgParkingSub?.cancel();
@@ -1247,25 +1541,36 @@ class MapViewModel extends ChangeNotifier {
     _debugLogs = const [];
     _statusMessage = null;
     _pendingCameraTarget = null;
+    _pendingCameraZoom = null;
     _pendingCameraBounds = null;
     _isPaused = false;
     _isBackgroundTrackingActive = false;
     _isIgnoringBatteryOptimizations = true;
+    _permissionsStatus = const DevicePermissionsStatus();
     _currentSpeedKmh = null;
     _isSimulatingDrive = false;
     _isCalculatingRoute = false;
-    _showGpsTester = false;
+    _persistTestModalsToDb = false;
     _isBusy = false;
 
-    try {
-      await _trackingService.stop();
-    } catch (_) {}
-    await _storage.clearUserData();
+    if (wipeLocalData) {
+      try {
+        await _trackingService.stop();
+      } catch (_) {}
+      await _storage.clearUserData();
+    }
     notifyListeners();
   }
 
   @override
+  void notifyListeners() {
+    if (_disposed) return;
+    super.notifyListeners();
+  }
+
+  @override
   void dispose() {
+    _disposed = true;
     unawaited(_livePositionSub?.cancel());
     unawaited(_bgParkingSub?.cancel());
     unawaited(_bgPendingSub?.cancel());

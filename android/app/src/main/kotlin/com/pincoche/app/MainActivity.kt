@@ -9,10 +9,12 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -69,6 +71,17 @@ class MainActivity : FlutterActivity() {
                     openAppDetailsSettings()
                     result.success(null)
                 }
+                "openLocationSettings" -> {
+                    openLocationSettings()
+                    result.success(null)
+                }
+                "openNotificationSettings" -> {
+                    openNotificationSettings()
+                    result.success(null)
+                }
+                "getPermissionDiagnostics" -> {
+                    result.success(readPermissionDiagnostics())
+                }
                 "shareTextLog" -> {
                     val text = call.argument<String>("text") ?: ""
                     val filename = call.argument<String>("filename") ?: "pincoche-logs.txt"
@@ -92,6 +105,95 @@ class MainActivity : FlutterActivity() {
             startActivity(intent)
         } catch (_: Exception) {
         }
+    }
+
+    private fun openLocationSettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+        } catch (_: Exception) {
+            openAppDetailsSettings()
+        }
+    }
+
+    private fun openNotificationSettings() {
+        try {
+            val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            openAppDetailsSettings()
+        }
+    }
+
+    private fun readPermissionDiagnostics(): Map<String, Boolean> {
+        val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        val locationServiceEnabled = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                lm?.isLocationEnabled ?: false
+            } else {
+                @Suppress("DEPRECATION")
+                (lm?.isProviderEnabled(LocationManager.GPS_PROVIDER) == true) ||
+                    (lm?.isProviderEnabled(LocationManager.NETWORK_PROVIDER) == true)
+            }
+        } catch (_: Exception) {
+            false
+        }
+
+        val fineGranted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_FINE_LOCATION,
+        ) == PackageManager.PERMISSION_GRANTED
+        val coarseGranted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+        ) == PackageManager.PERMISSION_GRANTED
+        val backgroundGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.ACCESS_BACKGROUND_LOCATION,
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            fineGranted || coarseGranted
+        }
+        val activityGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.ACTIVITY_RECOGNITION,
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+        val notificationsGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED &&
+                NotificationManagerCompat.from(this).areNotificationsEnabled()
+        } else {
+            NotificationManagerCompat.from(this).areNotificationsEnabled()
+        }
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val ignoringBattery = pm?.isIgnoringBatteryOptimizations(packageName) ?: true
+        val btGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.BLUETOOTH_CONNECT,
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+
+        return mapOf(
+            "locationServiceEnabled" to locationServiceEnabled,
+            "fineLocationGranted" to fineGranted,
+            "coarseLocationGranted" to coarseGranted,
+            "backgroundLocationGranted" to backgroundGranted,
+            "activityRecognitionGranted" to activityGranted,
+            "notificationsGranted" to notificationsGranted,
+            "ignoringBatteryOptimizations" to ignoringBattery,
+            "bluetoothConnectGranted" to btGranted,
+        )
     }
 
     private fun shareTextLog(text: String, filename: String) {

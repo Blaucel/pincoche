@@ -121,30 +121,51 @@ void main() {
     expect(logs.first, contains('no se ha cogido ningún vehículo'));
   });
 
-  testWidgets('ParkingDisambiguationBanner muestra 1 o 3 vehículos y botón No he cogido ningún vehículo', (
+  testWidgets('ParkingDisambiguationBanner prioriza Confirmar a ancho completo con color de marca y soporta Centrar/Ajustar punto', (
     WidgetTester tester,
   ) async {
     var selectedId = '';
     var dismissed = false;
+    var focused = false;
+    var adjusted = false;
 
-    // Caso 1 coche (evitar falso positivo al ir en bus o que te recojan)
-    final singleBanner = _makeConfirmation(
-      1,
+    // Coche negro (#111827): el botón principal debe seguir usando colorScheme.primary, nunca negro.
+    final singleBanner = PendingParkingConfirmation(
+      id: 'conf-black',
+      latitude: 40.431,
+      longitude: -3.711,
+      accuracyM: 6.0,
+      parkedAt: DateTime.utc(2026, 12, 13, 12, 0),
+      candidateVehicles: const [
+        VehicleSnapshot(
+          id: 'car-black',
+          name: 'Golf Negro',
+          colorHex: '#111827',
+          iconKey: 'car',
+        ),
+      ],
       addressLabel: 'Calle de Alcalá 42, Salamanca',
       locationNote: 'Última señal GPS antes de entrar en garaje/interior',
+      isTest: true,
     );
     await tester.pumpWidget(
       MaterialApp(
+        theme: ThemeData(
+          colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF0F766E)),
+        ),
         home: Scaffold(
           body: ParkingDisambiguationBanner(
             confirmation: singleBanner,
             onSelectVehicle: (id) => selectedId = id,
             onDismiss: () => dismissed = true,
+            onFocusLocation: () => focused = true,
+            onAdjustLocation: () => adjusted = true,
           ),
         ),
       ),
     );
 
+    expect(find.text('PRUEBA DE MODAL'), findsOneWidget);
     expect(find.text('Se va a establecer un nuevo aparcamiento'), findsOneWidget);
     expect(
       find.text(
@@ -156,14 +177,26 @@ void main() {
       find.text('Última señal GPS antes de entrar en garaje/interior'),
       findsOneWidget,
     );
-    expect(find.text('Golf Gris'), findsOneWidget);
+    expect(find.text('Confirmar: Golf Negro'), findsOneWidget);
     expect(find.text('No he cogido ningún vehículo'), findsOneWidget);
 
-    await tester.tap(find.text('No he cogido ningún vehículo'));
+    final confirmFinder = find.byKey(const Key('confirm_vehicle_button_car-black'));
+    final dismissFinder = find.byKey(const Key('dismiss_pending_parking_button'));
+    final confirmSize = tester.getSize(confirmFinder);
+    final dismissSize = tester.getSize(dismissFinder);
+    expect(confirmSize.width, greaterThan(dismissSize.width));
+    expect(confirmSize.height, greaterThanOrEqualTo(dismissSize.height));
+
+    await tester.tap(find.text('Centrar'));
+    await tester.tap(find.text('Ajustar punto'));
+    expect(focused, isTrue);
+    expect(adjusted, isTrue);
+
+    await tester.tap(dismissFinder);
     expect(dismissed, isTrue);
     expect(selectedId, isEmpty);
 
-    // Caso 3 coches en misma zona: muestra todos los candidatos + botón de descarte
+    // Caso 3 coches en misma zona: muestra todos los candidatos en columna + botón de descarte
     dismissed = false;
     await tester.pumpWidget(
       MaterialApp(

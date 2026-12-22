@@ -812,6 +812,167 @@ void main() {
       expect(old.isExpired(now: t0.add(const Duration(hours: 2))), isFalse);
       expect(old.isExpired(now: t0.add(const Duration(hours: 4))), isTrue);
     });
+
+    test('ignores isolated 13 km/h spike and noisy ±21 m house bounce preserving ±4 m stop anchor', () {
+      final engine = ParkingDetectorEngine();
+      final vehicles = [
+        const VehicleSnapshot(
+          id: 'car-1',
+          name: 'Toyota Auris',
+          colorHex: '#111827',
+          lastLatitude: 39.50000,
+          lastLongitude: 2.75000,
+        ),
+      ];
+
+      // Arranca viaje desde cerca del coche
+      engine.processSample(
+        sample: sampleAt(
+          lat: 39.50005,
+          lon: 2.75000,
+          speedMps: 1.0,
+          secondsOffset: 0,
+          accuracyM: 4.0,
+        ),
+        vehicles: vehicles,
+      );
+      engine.processSample(
+        sample: sampleAt(
+          lat: 39.50030,
+          lon: 2.75000,
+          speedMps: 6.0,
+          secondsOffset: 5,
+          accuracyM: 4.0,
+        ),
+        vehicles: vehicles,
+      );
+      engine.processSample(
+        sample: sampleAt(
+          lat: 39.50150,
+          lon: 2.75000,
+          speedMps: 8.0,
+          secondsOffset: 20,
+          accuracyM: 4.0,
+        ),
+        vehicles: vehicles,
+      );
+      expect(engine.state, ParkingTrackerState.driving);
+
+      // Parada real precisa (±4 m)
+      const realParkLat = 39.53500;
+      const realParkLon = 2.76500;
+      engine.processSample(
+        sample: sampleAt(
+          lat: realParkLat,
+          lon: realParkLon,
+          speedMps: 0.5,
+          secondsOffset: 100,
+          accuracyM: 4.0,
+        ),
+        vehicles: vehicles,
+      );
+      expect(engine.state, ParkingTrackerState.parkingCandidate);
+
+      // Un único pico GPS a 13 km/h (3.5 m/s, ±12 m) y salto a casa (±21 m) 4 s después NO debe reiniciar la parada
+      engine.processSample(
+        sample: sampleAt(
+          lat: realParkLat + 0.00018, // ~20 m
+          lon: realParkLon,
+          speedMps: 3.5,
+          secondsOffset: 300,
+          accuracyM: 12.0,
+        ),
+        vehicles: vehicles,
+      );
+      expect(engine.state, ParkingTrackerState.parkingCandidate);
+
+      engine.processSample(
+        sample: sampleAt(
+          lat: realParkLat + 0.00022,
+          lon: realParkLon,
+          speedMps: 0.0,
+          secondsOffset: 304,
+          accuracyM: 21.0,
+        ),
+        vehicles: vehicles,
+      );
+      expect(engine.state, ParkingTrackerState.parkingCandidate);
+
+      // Confirmación tras 5 min desde la parada real -> conserva coordenadas de ±4 m
+      final confirmed = engine.evaluateStationaryTimeout(
+        t0.add(const Duration(seconds: 405)),
+      );
+      expect(confirmed, isA<TrackerAmbiguousParkEffect>());
+      final conf = (confirmed as TrackerAmbiguousParkEffect).confirmation;
+      expect(conf.latitude, closeTo(realParkLat, 1e-6));
+      expect(conf.accuracyM, 4.0);
+    });
+
+    test('resumes driving from parkingCandidate when slow motion persists >= 8 s and prefers crisp lastDrivingSample over ±21 m stop', () {
+      final engine = ParkingDetectorEngine();
+      final vehicles = [
+        const VehicleSnapshot(
+          id: 'car-1',
+          name: 'Toyota Auris',
+          colorHex: '#111827',
+          lastLatitude: 39.50000,
+          lastLongitude: 2.75000,
+        ),
+      ];
+
+      engine.processSample(
+        sample: sampleAt(lat: 39.50002, lon: 2.75000, speedMps: 0.8, secondsOffset: 0, accuracyM: 4.0),
+        vehicles: vehicles,
+      );
+      engine.processSample(
+        sample: sampleAt(lat: 39.50030, lon: 2.75000, speedMps: 6.5, secondsOffset: 5, accuracyM: 4.0),
+        vehicles: vehicles,
+      );
+      engine.processSample(
+        sample: sampleAt(lat: 39.50150, lon: 2.75000, speedMps: 8.5, secondsOffset: 20, accuracyM: 4.0),
+        vehicles: vehicles,
+      );
+
+      // Última muestra precisa conduciendo (±4 m) seguida inmediatamente de rebote ±21 m quieto (< 25 m)
+      const crispLat = 39.51000;
+      const crispLon = 2.75500;
+      engine.processSample(
+        sample: sampleAt(lat: crispLat, lon: crispLon, speedMps: 3.8, secondsOffset: 60, accuracyM: 4.0),
+        vehicles: vehicles,
+      );
+      engine.processSample(
+        sample: sampleAt(lat: crispLat + 0.00012, lon: crispLon, speedMps: 0.0, secondsOffset: 64, accuracyM: 21.0),
+        vehicles: vehicles,
+      );
+      expect(engine.state, ParkingTrackerState.parkingCandidate);
+
+      // Reanudación sostenida >= 8 s a 11 km/h sí vuelve a driving
+      engine.processSample(
+        sample: sampleAt(lat: crispLat + 0.00013, lon: crispLon, speedMps: 3.1, secondsOffset: 70, accuracyM: 8.0),
+        vehicles: vehicles,
+      );
+      expect(engine.state, ParkingTrackerState.parkingCandidate);
+      engine.processSample(
+        sample: sampleAt(lat: crispLat + 0.00018, lon: crispLon, speedMps: 3.1, secondsOffset: 79, accuracyM: 8.0),
+        vehicles: vehicles,
+      );
+      expect(engine.state, ParkingTrackerState.driving);
+
+      // Si luego se para con ±21 m cerca de crispLat, preserva el ancla ±4 m
+      engine.processSample(
+        sample: sampleAt(lat: crispLat, lon: crispLon, speedMps: 4.0, secondsOffset: 90, accuracyM: 4.0),
+        vehicles: vehicles,
+      );
+      engine.processSample(
+        sample: sampleAt(lat: crispLat + 0.00010, lon: crispLon, speedMps: 0.0, secondsOffset: 94, accuracyM: 21.0),
+        vehicles: vehicles,
+      );
+      final effect = engine.evaluateStationaryTimeout(t0.add(const Duration(seconds: 400)));
+      expect(effect, isA<TrackerAmbiguousParkEffect>());
+      final conf = (effect as TrackerAmbiguousParkEffect).confirmation;
+      expect(conf.latitude, closeTo(crispLat, 1e-6));
+      expect(conf.accuracyM, 4.0);
+    });
   });
 
   group('GroupInvite QR parsing', () {

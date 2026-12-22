@@ -70,13 +70,13 @@ create table if not exists public.parking_locations (
 create index if not exists idx_parking_locations_vehicle_time
   on public.parking_locations (vehicle_id, parked_at desc, id desc);
 
--- 7. Logs de diagnóstico sincronizados en fase alfa (privados por usuario)
+-- 7. Logs de diagnóstico sincronizados en fase alfa (privados por usuario, sin límite hasta borrado manual)
 create table if not exists public.device_debug_logs (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users (id) on delete cascade,
   device_label text not null check (char_length(trim(device_label)) between 1 and 80),
-  app_version text not null default '0.3.0' check (char_length(app_version) <= 32),
-  logs_text text not null default '' check (char_length(logs_text) <= 120000),
+  app_version text not null default '0.4.0' check (char_length(app_version) <= 32),
+  logs_text text not null default '',
   updated_at timestamptz not null default now(),
   unique (user_id, device_label)
 );

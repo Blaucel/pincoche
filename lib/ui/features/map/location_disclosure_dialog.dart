@@ -5,6 +5,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../../../core/config/app_config.dart';
+import '../../../data/services/tracking_storage_service.dart';
 
 /// Diálogo de divulgación destacada exigido por Google Play antes de pedir
 /// permisos de ubicación en segundo plano (`ACCESS_BACKGROUND_LOCATION`).
@@ -45,11 +46,19 @@ class LocationDisclosureDialog extends StatelessWidget {
     await Permission.notification.request();
 
     try {
-      final actPerm = await FlutterActivityRecognition.instance.checkPermission();
+      var actPerm = await FlutterActivityRecognition.instance.checkPermission();
       if (actPerm != ActivityPermission.GRANTED) {
-        await FlutterActivityRecognition.instance.requestPermission();
+        actPerm = await FlutterActivityRecognition.instance.requestPermission();
       }
-    } catch (_) {}
+      await TrackingStorageService().setActivityRecognitionGranted(
+        actPerm == ActivityPermission.GRANTED,
+      );
+    } catch (_) {
+      final status = await Permission.activityRecognition.status;
+      await TrackingStorageService().setActivityRecognitionGranted(
+        status.isGranted || status.isLimited,
+      );
+    }
 
     final finalPerm = await Geolocator.checkPermission();
     return finalPerm == LocationPermission.whileInUse ||

@@ -31,6 +31,9 @@ class _FakeBackgroundTrackingService extends BackgroundTrackingService {
 
   @override
   Future<bool> startIfPermitted() async => false;
+
+  @override
+  Future<void> notifyConfirmationResolved() async {}
 }
 
 PendingParkingUpload _buildUpload(String id, {String vehicleId = 'car-1'}) {
@@ -417,7 +420,7 @@ void main() {
     expect(btRuntime.lastDisconnectedAddress, 'aa:bb:cc:11:22:33');
     expect(btRuntime.lastDisconnectedAt, isNotNull);
 
-    // Logs con fecha completa YYYY-MM-DD HH:mm:ss y límite ampliado a 300
+    // Logs con fecha completa YYYY-MM-DD HH:mm:ss y sin límite de 300 líneas
     await storage.appendDebugLog('Evento alfa de prueba');
     final logs = await storage.loadDebugLogs();
     expect(
@@ -425,9 +428,112 @@ void main() {
       matches(RegExp(r'^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] Evento alfa de prueba$')),
     );
 
+    for (var i = 0; i < 340; i++) {
+      await storage.appendDebugLog('Evento #$i');
+    }
+    expect((await storage.loadDebugLogs()).length, 341);
+
+    // Compactación de líneas consecutivas de sincronización periódica
+    await storage.clearDebugLogs();
+    await storage.appendDebugLog(
+      'Sincronización en segundo plano: 1 vehículos actualizados.',
+    );
+    await storage.appendDebugLog(
+      'Sincronización en segundo plano: 1 vehículos actualizados.',
+    );
+    await storage.appendDebugLog(
+      'Sincronización en segundo plano: 1 vehículos actualizados.',
+    );
+    final compacted = await storage.loadDebugLogs();
+    expect(compacted.length, 1);
+    expect(compacted.first, contains('(3 veces · desde ['));
+    expect(compacted.first, contains('] hasta ['));
+
+    final legacyCompacted = TrackingStorageService.compactConsecutiveSyncLogs([
+      '[2026-12-22 18:16:22] Sincronización en segundo plano: 1 vehículos actualizados.',
+      '[2026-12-22 18:01:19] Sincronización en segundo plano: 1 vehículos actualizados.',
+      '[2026-12-22 17:46:15] Sincronización en segundo plano: 1 vehículos actualizados.',
+      '[2026-12-22 06:41:11] GPS: modo alta precisión (4 s / 0 m).',
+    ]);
+    expect(legacyCompacted.length, 2);
+    expect(
+      legacyCompacted.first,
+      '[2026-12-22 18:16:22] Sincronización en segundo plano: 1 vehículos actualizados (3 veces · desde [2026-12-22 17:46:15] hasta [2026-12-22 18:16:22]).',
+    );
+    expect(
+      legacyCompacted.last,
+      '[2026-12-22 06:41:11] GPS: modo alta precisión (4 s / 0 m).',
+    );
+
+    await storage.setActivityRecognitionGranted(true);
+    expect(await storage.isActivityRecognitionGranted(), isTrue);
+
     await storage.setDrivingWakeLock(true);
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getBool('pincoche_wakelock_active'), isTrue);
     expect(prefs.getInt('pincoche_wakelock_renew_ms'), isNotNull);
+  });
+
+  test('clearSession(wipeLocalData: false) conserva confirmación pendiente y logs; test modals no alteran BD por defecto', () async {
+    const geolocatorChannel = MethodChannel('flutter.baseflow.com/geolocator');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(geolocatorChannel, (call) async {
+      if (call.method == 'checkPermission') return 0;
+      return null;
+    });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(geolocatorChannel, null);
+    });
+    SharedPreferences.setMockInitialValues({});
+
+    final storage = TrackingStorageService();
+    final tracking = _FakeBackgroundTrackingService(storage: storage);
+    final groupRepo = DemoGroupRepository();
+    final parkingRepo = DemoParkingRepository();
+    final groups = await groupRepo.fetchMyGroups();
+    final vehicles = await groupRepo.fetchVehiclesForGroups([groups.first.id]);
+
+    final vm = MapViewModel(
+      parkingRepository: parkingRepo,
+      storage: storage,
+      trackingService: tracking,
+      isDemoMode: true,
+    );
+    addTearDown(vm.dispose);
+
+    await vm.initialize(vehicles);
+    final originalLat = vm.selectedLatestParking!.latitude;
+
+    // 1. Lanzar test de modal 1 vehículo -> centra cámara en el punto pendiente con zoom 17.6
+    await vm.triggerTestSingleVehiclePrompt();
+    expect(vm.pendingConfirmation?.isTest, isTrue);
+    final target = vm.consumePendingCameraTarget();
+    expect(target?.lat, closeTo(vm.pendingConfirmation!.latitude, 1e-6));
+    expect(vm.consumePendingCameraZoom(), 17.6);
+
+    // 2. Pérdida involuntaria de sesión NO borra confirmación pendiente ni logs
+    await vm.clearSession(wipeLocalData: false);
+    expect(await storage.loadPendingConfirmation(), isNotNull);
+    expect(await storage.loadDebugLogs(), isNotEmpty);
+
+    // 3. Al re-entrar recupera la confirmación pendiente y enfoca de nuevo
+    await vm.initialize(vehicles);
+    expect(vm.pendingConfirmation, isNotNull);
+    expect(vm.consumePendingCameraTarget(), isNotNull);
+
+    // 4. Ajustar punto y confirmar con persistTestModalsToDb == false NO altera aparcamiento real
+    await vm.updatePendingConfirmationLocation(
+      latitude: originalLat + 0.001,
+      longitude: vm.selectedLatestParking!.longitude + 0.001,
+    );
+    expect(vm.persistTestModalsToDb, isFalse);
+    await vm.resolvePendingConfirmation(vehicles.first.id);
+    expect(vm.pendingConfirmation, isNull);
+    expect(vm.selectedLatestParking!.latitude, closeTo(originalLat, 1e-6));
+    expect(
+      (await storage.loadDebugLogs()).any((l) => l.contains('[TEST MODALES]')),
+      isTrue,
+    );
   });
 }

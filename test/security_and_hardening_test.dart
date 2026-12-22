@@ -309,7 +309,7 @@ void main() {
     expect(vm.members.length, initialMemberCount - 1);
   });
 
-  testWidgets('MapDrawer oculta el panel de pruebas GPS cuando showGpsTesterOption es false', (
+  testWidgets('MapDrawer oculta Menú de desarrollador cuando showDeveloperMenuOption es false y muestra Estado de permisos', (
     WidgetTester tester,
   ) async {
     Widget buildDrawer(bool showOption) {
@@ -321,15 +321,16 @@ void main() {
             showHistoryPins: true,
             isPaused: false,
             isListeningRealGps: false,
-            showGpsTesterOption: showOption,
-            showGpsTester: false,
-            appVersion: '0.2.0',
+            showDeveloperMenuOption: showOption,
+            missingPermissionsCount: 2,
+            appVersion: '0.4.0',
             onToggleHistoryPins: () {},
             onOpenHistory: () {},
             onRefreshParkings: () {},
             onTogglePrivacyPause: () {},
             onRequestOrEnableGps: () {},
-            onToggleGpsTester: () {},
+            onOpenPermissionsStatus: () {},
+            onOpenDeveloperMenu: () {},
             onOpenGroupManagement: () {},
             onScanQr: () {},
           ),
@@ -339,14 +340,22 @@ void main() {
 
     await tester.pumpWidget(buildDrawer(false));
     expect(find.text('Panel de pruebas GPS'), findsNothing);
-
-    await tester.pumpWidget(buildDrawer(true));
+    expect(find.text('Menú de desarrollador'), findsNothing);
     await tester.scrollUntilVisible(
-      find.text('Panel de pruebas GPS'),
+      find.text('Estado de permisos y GPS'),
       120,
       scrollable: find.byType(Scrollable).first,
     );
-    expect(find.text('Panel de pruebas GPS'), findsOneWidget);
+    expect(find.text('Estado de permisos y GPS'), findsOneWidget);
+    expect(find.text('2 ajuste(s) pendiente(s)'), findsOneWidget);
+
+    await tester.pumpWidget(buildDrawer(true));
+    await tester.scrollUntilVisible(
+      find.text('Menú de desarrollador'),
+      120,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Menú de desarrollador'), findsOneWidget);
   });
 
   testWidgets('GroupOnboardingView aplica límites de longitud de BD (80 y 60)', (
@@ -392,6 +401,8 @@ void main() {
         File('supabase/migrations/004_expand_cotravel_dedup_window.sql').readAsStringSync();
     final alphaLogsIconsSql =
         File('supabase/migrations/005_alpha_logs_and_vehicle_icons.sql').readAsStringSync();
+    final unlimitedLogsSql =
+        File('supabase/migrations/006_unlimited_alpha_logs.sql').readAsStringSync();
 
     for (final sql in [schemaSql, migrationSql]) {
       expect(sql, contains('revoke all on all tables in schema public from anon;'));
@@ -407,6 +418,8 @@ void main() {
         expect(sql, contains("'$iconKey'"));
       }
     }
+    expect(unlimitedLogsSql, contains('drop constraint if exists device_debug_logs_logs_text_check'));
+    expect(schemaSql, isNot(contains('<= 120000')));
     for (final sql in [schemaSql, cotravelSql, cotravelExpandedSql]) {
       expect(sql, contains('deduplicate_recent_parking_before_insert'));
       expect(sql, contains('trg_zz_deduplicate_recent_parking'));

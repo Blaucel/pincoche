@@ -2,6 +2,32 @@
 
 Todos los cambios relevantes de este proyecto se documentan aquí siguiendo [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y [Semantic Versioning](https://semver.org/lang/es/).
 
+## [0.4.0] - 2026-12-22
+
+### Añadido
+- **Menú de desarrollador para probar todos los modales** (reemplaza el antiguo *Panel de pruebas GPS*):
+  - Permite disparar confirmación de 1 vehículo, varios vehículos, aviso automático, guardado manual, pulsación larga, divulgación GPS y comprobación de pérdida de sesión.
+  - Todas las pruebas se etiquetan como `[TEST MODALES]` en el registro de logs y el conmutador *Guardar cambios reales en BD* viene desactivado por defecto.
+- **Pantalla «Estado de permisos y GPS»:**
+  - Comprobación detallada de GPS del teléfono encendido, ubicación precisa/exacta, segundo plano, optimización de batería, actividad física, notificaciones, Bluetooth opcional y servicio en segundo plano, con accesos directos a cada ajuste y resumen visual en el menú lateral.
+- **Confirmación de aparcamiento mejorada:**
+  - Botón **«Ajustar punto»** y **«Centrar»** dentro del modal de confirmación para mover el marcador unos metros si hiciera falta antes de guardar.
+  - Centrado automático en el nuevo punto pendiente con **aura pulsante ámbar** destacada sobre el mapa.
+- **Logs alfa ilimitados:**
+  - Eliminado el tope de 300 líneas en local y el límite de 120 KB en Supabase (migración [006_unlimited_alpha_logs.sql](supabase/migrations/006_unlimited_alpha_logs.sql)).
+  - Resumen automático de bloques consecutivos de *Sincronización en segundo plano* en una sola línea (`desde [...] hasta [...]`).
+
+### Corregido
+- **Detección más precisa al aparcar cerca de casa:**
+  - Histéresis automática desde `parkingCandidate` hacia `driving` (exige movimiento sostenido, distancia `>= 35 m` o velocidad clara `>= 20 km/h` con buena precisión) para no reiniciar paradas por un único pico GPS.
+  - Protección del ancla de aparcamiento precisa (`±4 m`) frente a rebotes imprecisos (`±21 m`) al entrar en casa o edificios.
+  - Caché y comprobación nativa del permiso `ACTIVITY_RECOGNITION` para evitar `act=unavailable` en segundo plano.
+- **Estabilidad de sesión Google / Supabase entre *isolates*:**
+  - Recarga de `SharedPreferences` antes de leer el token, bloqueo coordinado de refresco y `autoRefreshToken: false` en el servicio secundario para evitar colisiones de *refresh tokens*.
+  - En pérdidas involuntarias de sesión **no se borran** la confirmación pendiente, los logs ni los ajustes locales (solo se borran al pulsar *Cerrar sesión*).
+- **Botones del modal de confirmación rediseñados:**
+  - Botón principal **«Confirmar: <Vehículo>»** a ancho completo con el color de marca de pinCoche (nunca negro según la pintura del coche), dejando *«No he cogido ningún vehículo»* como acción secundaria compacta.
+
 ## [0.3.0] - 2026-12-17
 
 ### Añadido

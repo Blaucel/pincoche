@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../data/repositories/debug_log_repository.dart';
+import '../../../data/services/tracking_storage_service.dart';
 import '../../../domain/models/parking_location.dart';
 import '../../../domain/models/vehicle.dart';
 
@@ -50,13 +51,13 @@ class _HistoryBottomSheetState extends State<HistoryBottomSheet> {
     }
     for (final rec in widget.remoteDeviceLogs) {
       if (rec.deviceLabel == _selectedSourceKey) {
-        final lines = rec.logsText
+        final rawLines = rec.logsText
             .split('\n')
             .where((l) => l.trim().isNotEmpty)
             .toList();
         return (
           label: rec.deviceLabel,
-          lines: lines,
+          lines: TrackingStorageService.compactConsecutiveSyncLogs(rawLines),
           updatedAt: rec.updatedAt,
         );
       }

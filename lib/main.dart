@@ -134,9 +134,18 @@ class _PinCocheAppState extends State<PinCocheApp> {
       _loadedUserId = null;
       _mapInitializedForUser = false;
       if (hadSession) {
-        _userAvatar = const UserAvatarPreference();
+        final explicitSignOut = _authViewModel.lastSignOutWasExplicit;
+        if (explicitSignOut) {
+          _userAvatar = const UserAvatarPreference();
+        } else {
+          unawaited(
+            widget.storage.appendDebugLog(
+              'Sesión expirada o no disponible; se conservan confirmación pendiente, logs y ajustes locales.',
+            ),
+          );
+        }
         _groupViewModel.clearSession();
-        unawaited(_mapViewModel.clearSession());
+        unawaited(_mapViewModel.clearSession(wipeLocalData: explicitSignOut));
       }
       return;
     }

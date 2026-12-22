@@ -195,14 +195,20 @@ Future<void> onBackgroundTrackingStart(ServiceInstance service) async {
 
   final storage = TrackingStorageService();
   await NotificationService.initialize();
-  var supabaseReady = await SupabaseService.initialize();
+  var supabaseReady = await SupabaseService.initialize(
+    isBackgroundIsolate: true,
+  );
 
   Future<bool> ensureSupabaseReady() async {
-    if (supabaseReady) return true;
-    try {
-      supabaseReady = await SupabaseService.initialize();
-    } catch (_) {}
-    return supabaseReady;
+    if (!supabaseReady) {
+      try {
+        supabaseReady = await SupabaseService.initialize(
+          isBackgroundIsolate: true,
+        );
+      } catch (_) {}
+    }
+    if (!supabaseReady) return false;
+    return await SupabaseService.ensureFreshSession();
   }
 
   if (await storage.isPaused()) {
@@ -905,10 +911,28 @@ Future<void> onBackgroundTrackingStart(ServiceInstance service) async {
     );
   });
 
+  var activityPermGranted = await storage.isActivityRecognitionGranted();
   try {
     final perm = await ar.FlutterActivityRecognition.instance.checkPermission();
     activityPermLabel = perm.name;
     if (perm == ar.ActivityPermission.GRANTED) {
+      activityPermGranted = true;
+      await storage.setActivityRecognitionGranted(true);
+    } else if (perm == ar.ActivityPermission.PERMANENTLY_DENIED ||
+        perm == ar.ActivityPermission.DENIED) {
+      activityPermGranted = false;
+      await storage.setActivityRecognitionGranted(false);
+    }
+  } catch (e) {
+    activityPermLabel =
+        activityPermGranted ? 'granted(cached)' : 'unavailable';
+    await storage.appendDebugLog(
+      'ActivityRecognition checkPermission falló en segundo plano ($activityPermLabel): $e',
+    );
+  }
+
+  if (activityPermGranted) {
+    try {
       activitySub = ar.FlutterActivityRecognition.instance.activityStream.listen(
         (activity) {
           final nextMotion = switch (activity.type) {
@@ -947,11 +971,18 @@ Future<void> onBackgroundTrackingStart(ServiceInstance service) async {
             }
           }
         },
-        onError: (_) {},
+        onError: (Object error) {
+          unawaited(
+            storage.appendDebugLog('ActivityRecognition stream error: $error'),
+          );
+        },
+      );
+    } catch (e) {
+      activityPermLabel = 'stream_error';
+      await storage.appendDebugLog(
+        'No se pudo suscribir a ActivityRecognition en segundo plano: $e',
       );
     }
-  } catch (_) {
-    activityPermLabel = 'unavailable';
   }
 
   await flushQueueIfNeeded(force: true);

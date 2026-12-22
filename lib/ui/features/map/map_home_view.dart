@@ -16,15 +16,16 @@ import '../../../domain/models/vehicle.dart';
 import '../../../domain/models/walking_route.dart';
 import '../../../features/tracking/background_tracking_service.dart';
 import '../../core/widgets/user_avatar_picker_dialog.dart';
+import 'developer_menu_view.dart';
 import 'history_bottom_sheet.dart';
 import 'location_disclosure_dialog.dart';
 import 'map_marker_painter.dart';
 import 'map_view_model.dart';
 import 'parking_disambiguation_sheet.dart';
+import 'permissions_status_view.dart';
 import 'vehicle_bottom_card.dart';
 import 'walking_steps_sheet.dart';
 import 'widgets/active_route_card.dart';
-import 'widgets/gps_tester_card.dart';
 import 'widgets/map_drawer.dart';
 import 'widgets/map_top_bar.dart';
 import 'widgets/user_account_sheet.dart';
@@ -64,22 +65,31 @@ class MapHomeView extends StatefulWidget {
   State<MapHomeView> createState() => _MapHomeViewState();
 }
 
-class _MapHomeViewState extends State<MapHomeView> with WidgetsBindingObserver {
+class _MapHomeViewState extends State<MapHomeView>
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   MapLibreMapController? _mapController;
+  late final AnimationController _pulseController;
   bool _styleLoaded = false;
   bool _hasCenteredInitially = false;
   bool _isSyncingMap = false;
   bool _syncRequestedAgain = false;
   bool _isPickingLocation = false;
+  bool _isAdjustingPending = false;
   Vehicle? _pickingForVehicle;
   LatLng? _pickedMapCenter;
+  Offset? _pendingScreenPos;
+  bool _isProjectingPending = false;
   int _cameraMoveSeq = 0;
   final Set<String> _registeredMarkerImages = {};
 
   @override
   void initState() {
     super.initState();
+    _pulseController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1400),
+    );
     WidgetsBinding.instance.addObserver(this);
     widget.viewModel.addListener(_onViewModelChanged);
     WidgetsBinding.instance.addPostFrameCallback(
@@ -89,6 +99,7 @@ class _MapHomeViewState extends State<MapHomeView> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _pulseController.dispose();
     WidgetsBinding.instance.removeObserver(this);
     _mapController?.onSymbolTapped.remove(_onSymbolTapped);
     widget.viewModel.removeListener(_onViewModelChanged);
@@ -137,8 +148,48 @@ class _MapHomeViewState extends State<MapHomeView> with WidgetsBindingObserver {
       );
   }
 
+  void _syncPulseAnimation() {
+    final hasPending =
+        widget.viewModel.pendingConfirmation != null && !_isPickingLocation;
+    if (hasPending) {
+      if (!_pulseController.isAnimating) {
+        _pulseController.repeat();
+      }
+      unawaited(_updatePendingScreenPosition());
+    } else {
+      if (_pulseController.isAnimating) {
+        _pulseController.stop();
+      }
+      if (_pendingScreenPos != null && mounted) {
+        setState(() => _pendingScreenPos = null);
+      }
+    }
+  }
+
+  Future<void> _updatePendingScreenPosition() async {
+    final controller = _mapController;
+    final pending = widget.viewModel.pendingConfirmation;
+    if (controller == null || pending == null || _isProjectingPending) return;
+    _isProjectingPending = true;
+    try {
+      final pt = await controller.toScreenLocation(
+        LatLng(pending.latitude, pending.longitude),
+      );
+      if (!mounted) return;
+      final next = Offset(pt.x.toDouble(), pt.y.toDouble());
+      if (_pendingScreenPos == null ||
+          (next - _pendingScreenPos!).distance > 0.5) {
+        setState(() => _pendingScreenPos = next);
+      }
+    } catch (_) {
+    } finally {
+      _isProjectingPending = false;
+    }
+  }
+
   void _onViewModelChanged() {
     if (_isPickingLocation &&
+        !_isAdjustingPending &&
         _pickingForVehicle != null &&
         !widget.viewModel.vehicles.any((v) => v.id == _pickingForVehicle!.id)) {
       setState(() {
@@ -147,6 +198,7 @@ class _MapHomeViewState extends State<MapHomeView> with WidgetsBindingObserver {
         _pickedMapCenter = null;
       });
     }
+    _syncPulseAnimation();
     if (_styleLoaded) {
       unawaited(_syncMapAnnotations());
     }
@@ -157,11 +209,24 @@ class _MapHomeViewState extends State<MapHomeView> with WidgetsBindingObserver {
         unawaited(_fitCameraBounds(bounds));
       } else {
         final target = widget.viewModel.consumePendingCameraTarget();
+        final zoom = widget.viewModel.consumePendingCameraZoom();
         if (target != null) {
           _hasCenteredInitially = true;
-          unawaited(
-            _moveCameraTo(LatLng(target.lat, target.lon), zoom: 16.8),
-          );
+          final pending = widget.viewModel.pendingConfirmation;
+          final isPendingTarget =
+              pending != null &&
+              (pending.latitude - target.lat).abs() < 0.00001 &&
+              (pending.longitude - target.lon).abs() < 0.00001;
+          if (isPendingTarget) {
+            unawaited(_focusPendingOnMap(target.lat, target.lon));
+          } else {
+            unawaited(
+              _moveCameraTo(
+                LatLng(target.lat, target.lon),
+                zoom: zoom ?? 16.8,
+              ),
+            );
+          }
         }
       }
     }
@@ -169,6 +234,20 @@ class _MapHomeViewState extends State<MapHomeView> with WidgetsBindingObserver {
     if (msg != null) {
       _showToast(msg);
     }
+  }
+
+  Future<void> _focusPendingOnMap(double lat, double lon) async {
+    const delta = 0.00075;
+    await _fitCameraBounds(
+      (
+        minLat: lat - delta,
+        minLon: lon - delta,
+        maxLat: lat + delta,
+        maxLon: lon + delta,
+      ),
+      bottomPadding: 340,
+    );
+    await _updatePendingScreenPosition();
   }
 
   Future<void> _syncMapAnnotations() async {
@@ -362,7 +441,7 @@ class _MapHomeViewState extends State<MapHomeView> with WidgetsBindingObserver {
       }
 
       final pendingConf = widget.viewModel.pendingConfirmation;
-      if (pendingConf != null) {
+      if (pendingConf != null && !_isPickingLocation) {
         final pendingLatLng = LatLng(
           pendingConf.latitude,
           pendingConf.longitude,
@@ -370,7 +449,7 @@ class _MapHomeViewState extends State<MapHomeView> with WidgetsBindingObserver {
         await controller.addCircle(
           _circleOptions(
             geometry: pendingLatLng,
-            radius: 20,
+            radius: 16,
             color: '#F59E0B',
             opacity: 0.25,
           ),
@@ -378,7 +457,7 @@ class _MapHomeViewState extends State<MapHomeView> with WidgetsBindingObserver {
         await controller.addCircle(
           _circleOptions(
             geometry: pendingLatLng,
-            radius: 10,
+            radius: 9,
             color: '#D97706',
             opacity: 0.95,
             strokeWidth: 2.5,
@@ -387,19 +466,25 @@ class _MapHomeViewState extends State<MapHomeView> with WidgetsBindingObserver {
         await controller.addSymbol(
           _symbolOptions(
             geometry: pendingLatLng,
-            textField: '¿Aparcado aquí?',
+            textField: 'Nuevo aparcamiento',
             textSize: 12,
-            textOffset: const Offset(0, 1.8),
+            textOffset: const Offset(0, 1.9),
             zIndex: 4,
           ),
         );
+        unawaited(_updatePendingScreenPosition());
       }
 
       if (!_hasCenteredInitially &&
-          (widget.viewModel.initialUserLocation != null ||
+          (pendingConf != null ||
+              widget.viewModel.initialUserLocation != null ||
               widget.viewModel.selectedLatestParking != null)) {
         _hasCenteredInitially = true;
-        await _centerOnSelectedOrSelf();
+        if (pendingConf != null) {
+          await _focusPendingOnMap(pendingConf.latitude, pendingConf.longitude);
+        } else {
+          await _centerOnSelectedOrSelf();
+        }
       }
     } finally {
       _isSyncingMap = false;
@@ -433,8 +518,9 @@ class _MapHomeViewState extends State<MapHomeView> with WidgetsBindingObserver {
   }
 
   Future<void> _fitCameraBounds(
-    ({double minLat, double minLon, double maxLat, double maxLon}) bounds,
-  ) async {
+    ({double minLat, double minLon, double maxLat, double maxLon}) bounds, {
+    double bottomPadding = 260,
+  }) async {
     final controller = _mapController;
     if (controller == null) return;
     final seq = ++_cameraMoveSeq;
@@ -458,7 +544,7 @@ class _MapHomeViewState extends State<MapHomeView> with WidgetsBindingObserver {
       left: 48,
       top: 120,
       right: 48,
-      bottom: 260,
+      bottom: bottomPadding,
     );
     try {
       final completed = await controller.easeCamera(
@@ -728,20 +814,47 @@ class _MapHomeViewState extends State<MapHomeView> with WidgetsBindingObserver {
                   : const LatLng(40.4168, -3.7038)));
     setState(() {
       _isPickingLocation = true;
+      _isAdjustingPending = false;
       _pickingForVehicle = vehicle;
       _pickedMapCenter = initialCenter;
     });
+    _syncPulseAnimation();
+  }
+
+  void _startAdjustPendingLocationPicker() {
+    final pending = widget.viewModel.pendingConfirmation;
+    if (pending == null) return;
+    final target = LatLng(pending.latitude, pending.longitude);
+    setState(() {
+      _isPickingLocation = true;
+      _isAdjustingPending = true;
+      _pickingForVehicle = widget.viewModel.selectedVehicle;
+      _pickedMapCenter = target;
+    });
+    _syncPulseAnimation();
+    unawaited(_moveCameraTo(target, zoom: 18.0));
   }
 
   Future<void> _confirmPickedMapLocation() async {
-    final vehicle = _pickingForVehicle ?? widget.viewModel.selectedVehicle;
     final target = _mapController?.cameraPosition?.target ?? _pickedMapCenter;
+    final wasAdjustingPending = _isAdjustingPending;
+    final vehicle = _pickingForVehicle ?? widget.viewModel.selectedVehicle;
     setState(() {
       _isPickingLocation = false;
+      _isAdjustingPending = false;
       _pickingForVehicle = null;
       _pickedMapCenter = null;
     });
-    if (vehicle == null || target == null) return;
+    _syncPulseAnimation();
+    if (target == null) return;
+    if (wasAdjustingPending) {
+      await widget.viewModel.updatePendingConfirmationLocation(
+        latitude: target.latitude,
+        longitude: target.longitude,
+      );
+      return;
+    }
+    if (vehicle == null) return;
     await widget.viewModel.selectVehicle(vehicle, focusOnMap: false);
     await widget.viewModel.parkSelectedVehicleAt(
       latitude: target.latitude,
@@ -852,10 +965,85 @@ class _MapHomeViewState extends State<MapHomeView> with WidgetsBindingObserver {
     return DateFormat('dd/MM HH:mm').format(parkedAt.toLocal());
   }
 
+  void _openPermissionsStatusView() {
+    FocusManager.instance.primaryFocus?.unfocus();
+    unawaited(
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => PermissionsStatusView(
+            viewModel: widget.viewModel,
+            onRequestLocationPermissions: _requestLocationPermissions,
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openDeveloperMenu() {
+    FocusManager.instance.primaryFocus?.unfocus();
+    unawaited(
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => DeveloperMenuView(
+            viewModel: widget.viewModel,
+            onShowManualParkDialog: () {
+              final selected = widget.viewModel.selectedVehicle;
+              if (selected == null) {
+                _showToast('Añade un vehículo primero para probar este diálogo.');
+                return;
+              }
+              unawaited(
+                _openManualParkOptions(
+                  selected,
+                  confirmOverwriteIfGps:
+                      widget.viewModel.selectedLatestParking != null,
+                ),
+              );
+            },
+            onShowLongPressDialog: () {
+              final latest = widget.viewModel.selectedLatestParking;
+              final userLoc = widget.viewModel.initialUserLocation;
+              final coords = latest != null
+                  ? LatLng(latest.latitude, latest.longitude)
+                  : (userLoc != null
+                        ? LatLng(userLoc.latitude, userLoc.longitude)
+                        : const LatLng(40.42250, -3.68600));
+              unawaited(_handleMapLongPress(coords));
+            },
+            onShowDisclosureDialog: () {
+              unawaited(
+                showDialog<void>(
+                  context: context,
+                  builder: (_) => const LocationDisclosureDialog(),
+                ),
+              );
+            },
+            onSimulateSessionDrop: () async {
+              if (widget.viewModel.pendingConfirmation == null) {
+                await widget.viewModel.triggerTestSingleVehiclePrompt();
+              }
+              final before = await widget.storage.loadPendingConfirmation();
+              final logsBefore = await widget.storage.loadDebugLogs();
+              await widget.storage.appendDebugLog(
+                '[TEST MODALES] Simulación pérdida de sesión: pendiente=${before != null}, logs=${logsBefore.length}.',
+              );
+              if (!mounted) return;
+              _showToast(
+                before != null
+                    ? 'OK: confirmación pendiente y ${logsBefore.length} líneas de log siguen intactas en almacenamiento local.'
+                    : 'No había confirmación pendiente que comprobar.',
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final allowTester = kDebugMode || widget.viewModel.isDemoMode;
+    final allowDevMenu = kDebugMode || widget.viewModel.isDemoMode;
 
     return ListenableBuilder(
       listenable: widget.viewModel,
@@ -863,14 +1051,18 @@ class _MapHomeViewState extends State<MapHomeView> with WidgetsBindingObserver {
         final selected = widget.viewModel.selectedVehicle;
         final latest = widget.viewModel.selectedLatestParking;
         final distance = widget.viewModel.distanceToSelectedVehicleMeters;
+        final pendingConf = widget.viewModel.pendingConfirmation;
         final userLoc = widget.viewModel.initialUserLocation;
-        final initialTarget = userLoc != null
-            ? LatLng(userLoc.latitude, userLoc.longitude)
-            : (latest != null
-                  ? LatLng(latest.latitude, latest.longitude)
-                  : const LatLng(40.4168, -3.7038));
-        final initialZoom =
-            userLoc != null ? 16.0 : (latest != null ? 15.5 : 6.0);
+        final initialTarget = pendingConf != null
+            ? LatLng(pendingConf.latitude, pendingConf.longitude)
+            : (userLoc != null
+                  ? LatLng(userLoc.latitude, userLoc.longitude)
+                  : (latest != null
+                        ? LatLng(latest.latitude, latest.longitude)
+                        : const LatLng(40.4168, -3.7038)));
+        final initialZoom = pendingConf != null
+            ? 17.5
+            : (userLoc != null ? 16.0 : (latest != null ? 15.5 : 6.0));
 
         return Scaffold(
           key: _scaffoldKey,
@@ -880,12 +1072,13 @@ class _MapHomeViewState extends State<MapHomeView> with WidgetsBindingObserver {
             showHistoryPins: widget.viewModel.showHistoryPins,
             isPaused: widget.viewModel.isPaused,
             isListeningRealGps: widget.viewModel.isListeningRealGps,
-            showGpsTesterOption: allowTester,
-            showGpsTester: widget.viewModel.showGpsTester,
+            showDeveloperMenuOption: allowDevMenu,
             appVersion: widget.appVersion,
             hasBackgroundPermission: widget.viewModel.hasBackgroundPermission,
             isIgnoringBatteryOptimizations:
                 widget.viewModel.isIgnoringBatteryOptimizations,
+            missingPermissionsCount:
+                widget.viewModel.permissionsStatus.missingCriticalCount,
             isDemoMode: widget.viewModel.isDemoMode,
             onToggleHistoryPins: () {
               widget.viewModel.toggleShowHistoryPins();
@@ -907,10 +1100,11 @@ class _MapHomeViewState extends State<MapHomeView> with WidgetsBindingObserver {
             onRequestBatteryOptimization: () => unawaited(
               widget.viewModel.requestDisableBatteryOptimization(),
             ),
+            onOpenPermissionsStatus: _openPermissionsStatusView,
             onOpenAppBackgroundSettings: () => unawaited(
               widget.viewModel.openAppBackgroundSettings(),
             ),
-            onToggleGpsTester: widget.viewModel.toggleGpsTester,
+            onOpenDeveloperMenu: _openDeveloperMenu,
             onOpenGroupManagement: widget.onOpenGroupManagement,
             onScanQr: widget.onScanQr,
           ),
@@ -923,12 +1117,22 @@ class _MapHomeViewState extends State<MapHomeView> with WidgetsBindingObserver {
                 ),
                 styleString: AppConfig.mapStyleUrl,
                 trackCameraPosition: true,
+                onCameraMove: (_) {
+                  if (widget.viewModel.pendingConfirmation != null &&
+                      !_isPickingLocation) {
+                    unawaited(_updatePendingScreenPosition());
+                  }
+                },
                 onCameraIdle: () {
                   if (_isPickingLocation &&
                       _mapController?.cameraPosition != null) {
                     setState(() {
                       _pickedMapCenter = _mapController!.cameraPosition!.target;
                     });
+                  }
+                  if (widget.viewModel.pendingConfirmation != null &&
+                      !_isPickingLocation) {
+                    unawaited(_updatePendingScreenPosition());
                   }
                 },
                 onMapLongClick: (_, coords) =>
@@ -961,14 +1165,24 @@ class _MapHomeViewState extends State<MapHomeView> with WidgetsBindingObserver {
                   } else {
                     final target =
                         widget.viewModel.consumePendingCameraTarget();
+                    final zoom = widget.viewModel.consumePendingCameraZoom();
                     if (target != null) {
                       _hasCenteredInitially = true;
-                      unawaited(
-                        _moveCameraTo(
-                          LatLng(target.lat, target.lon),
-                          zoom: 16.8,
-                        ),
-                      );
+                      final pending = widget.viewModel.pendingConfirmation;
+                      final isPendingTarget =
+                          pending != null &&
+                          (pending.latitude - target.lat).abs() < 0.00001 &&
+                          (pending.longitude - target.lon).abs() < 0.00001;
+                      if (isPendingTarget) {
+                        unawaited(_focusPendingOnMap(target.lat, target.lon));
+                      } else {
+                        unawaited(
+                          _moveCameraTo(
+                            LatLng(target.lat, target.lon),
+                            zoom: zoom ?? 16.8,
+                          ),
+                        );
+                      }
                     }
                   }
                 },
@@ -1025,6 +1239,68 @@ class _MapHomeViewState extends State<MapHomeView> with WidgetsBindingObserver {
                   unawaited(_syncMapAnnotations());
                 },
               ),
+              if (pendingConf != null &&
+                  !_isPickingLocation &&
+                  _pendingScreenPos != null)
+                Positioned(
+                  left: _pendingScreenPos!.dx - 44,
+                  top: _pendingScreenPos!.dy - 44,
+                  child: IgnorePointer(
+                    child: AnimatedBuilder(
+                      animation: _pulseController,
+                      builder: (context, _) {
+                        final t = _pulseController.value;
+                        final ringSize = 26.0 + (t * 62.0);
+                        final ringOpacity = (1.0 - t) * 0.65;
+                        return SizedBox(
+                          width: 88,
+                          height: 88,
+                          child: Stack(
+                            alignment: Alignment.center,
+                            children: [
+                              Container(
+                                width: ringSize,
+                                height: ringSize,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: const Color(0xFFF59E0B).withValues(
+                                    alpha: ringOpacity * 0.45,
+                                  ),
+                                  border: Border.all(
+                                    color: const Color(0xFFD97706).withValues(
+                                      alpha: ringOpacity,
+                                    ),
+                                    width: 2.5,
+                                  ),
+                                ),
+                              ),
+                              Container(
+                                width: 22,
+                                height: 22,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: const Color(0xFFF59E0B),
+                                  border: Border.all(
+                                    color: Colors.white,
+                                    width: 3,
+                                  ),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: Colors.black.withValues(
+                                        alpha: 0.25,
+                                      ),
+                                      blurRadius: 6,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ),
               if (_isPickingLocation)
                 IgnorePointer(
                   child: Center(
@@ -1084,40 +1360,19 @@ class _MapHomeViewState extends State<MapHomeView> with WidgetsBindingObserver {
                           backgroundColor: colors.errorContainer,
                         ),
                       ),
-                    if (allowTester && widget.viewModel.showGpsTester)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-                        child: GpsTesterCard(
-                          detectorState: widget.viewModel.detectorState,
-                          position: widget.viewModel.myPosition,
-                          currentSpeedKmh: widget.viewModel.currentSpeedKmh,
-                          isListeningRealGps:
-                              widget.viewModel.isListeningRealGps,
-                          isSimulatingDrive: widget.viewModel.isSimulatingDrive,
-                          isDemoMode: widget.viewModel.isDemoMode,
-                          onClose: widget.viewModel.toggleGpsTester,
-                          onToggleRealGps: () => unawaited(
-                            widget.viewModel.isListeningRealGps
-                                ? widget.viewModel.stopLiveGpsTesting()
-                                : widget.viewModel.enableLiveGpsTesting(),
-                          ),
-                          onSimulateDrive: () =>
-                              unawaited(widget.viewModel.runSimulatedDriveDemo()),
-                          onSimulateMultiVehicle: () => unawaited(
-                            widget.viewModel.triggerDemoMultiVehiclePrompt(),
-                          ),
-                        ),
-                      ),
                     const Spacer(),
-                    if (widget.viewModel.pendingConfirmation != null)
+                    if (pendingConf != null && !_isPickingLocation)
                       Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 12),
                         child: ParkingDisambiguationBanner(
-                          confirmation: widget.viewModel.pendingConfirmation!,
+                          confirmation: pendingConf,
                           onSelectVehicle:
                               widget.viewModel.resolvePendingConfirmation,
                           onDismiss:
                               widget.viewModel.dismissPendingConfirmation,
+                          onFocusLocation:
+                              widget.viewModel.focusPendingConfirmation,
+                          onAdjustLocation: _startAdjustPendingLocationPicker,
                         ),
                       ),
                     Padding(
@@ -1129,11 +1384,15 @@ class _MapHomeViewState extends State<MapHomeView> with WidgetsBindingObserver {
                                   'tu coche',
                               center: _pickedMapCenter,
                               isBusy: widget.viewModel.isBusy,
-                              onCancel: () => setState(() {
-                                _isPickingLocation = false;
-                                _pickingForVehicle = null;
-                                _pickedMapCenter = null;
-                              }),
+                              onCancel: () {
+                                setState(() {
+                                  _isPickingLocation = false;
+                                  _isAdjustingPending = false;
+                                  _pickingForVehicle = null;
+                                  _pickedMapCenter = null;
+                                });
+                                _syncPulseAnimation();
+                              },
                               onConfirm: () =>
                                   unawaited(_confirmPickedMapLocation()),
                             )

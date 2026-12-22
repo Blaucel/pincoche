@@ -36,6 +36,33 @@ class DeviceBridgeService {
     } catch (_) {}
   }
 
+  Future<void> openLocationSettings() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      await _channel.invokeMethod<void>('openLocationSettings');
+    } catch (_) {}
+  }
+
+  Future<void> openNotificationSettings() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      await _channel.invokeMethod<void>('openNotificationSettings');
+    } catch (_) {}
+  }
+
+  Future<Map<String, bool>?> getPermissionDiagnostics() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return null;
+    try {
+      final raw = await _channel.invokeMapMethod<String, dynamic>(
+        'getPermissionDiagnostics',
+      );
+      if (raw == null) return null;
+      return raw.map((k, v) => MapEntry(k, v == true));
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> shareTextLog({
     required String text,
     required String filename,

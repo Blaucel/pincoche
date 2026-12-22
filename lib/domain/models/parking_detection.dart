@@ -164,6 +164,7 @@ class PendingParkingConfirmation {
     this.addressLabel,
     this.locationNote,
     this.tripStartedAt,
+    this.isTest = false,
   });
 
   static const Duration maxAge = Duration(hours: 3);
@@ -177,6 +178,7 @@ class PendingParkingConfirmation {
   final String? addressLabel;
   final String? locationNote;
   final DateTime? tripStartedAt;
+  final bool isTest;
 
   bool get isSingleVehicle => candidateVehicles.length == 1;
 
@@ -197,21 +199,26 @@ class PendingParkingConfirmation {
   }
 
   PendingParkingConfirmation copyWith({
+    double? latitude,
+    double? longitude,
+    double? accuracyM,
     String? addressLabel,
     String? locationNote,
     List<VehicleSnapshot>? candidateVehicles,
     DateTime? tripStartedAt,
+    bool? isTest,
   }) {
     return PendingParkingConfirmation(
       id: id,
-      latitude: latitude,
-      longitude: longitude,
-      accuracyM: accuracyM,
+      latitude: latitude ?? this.latitude,
+      longitude: longitude ?? this.longitude,
+      accuracyM: accuracyM ?? this.accuracyM,
       parkedAt: parkedAt,
       candidateVehicles: candidateVehicles ?? this.candidateVehicles,
       addressLabel: addressLabel ?? this.addressLabel,
       locationNote: locationNote ?? this.locationNote,
       tripStartedAt: tripStartedAt ?? this.tripStartedAt,
+      isTest: isTest ?? this.isTest,
     );
   }
 
@@ -230,6 +237,7 @@ class PendingParkingConfirmation {
       locationNote: json['location_note'] as String?,
       tripStartedAt:
           rawTripStart == null ? null : DateTime.parse(rawTripStart),
+      isTest: (json['is_test'] as bool?) ?? false,
     );
   }
 
@@ -244,6 +252,7 @@ class PendingParkingConfirmation {
     if (locationNote != null) 'location_note': locationNote,
     if (tripStartedAt != null)
       'trip_started_at': tripStartedAt!.toUtc().toIso8601String(),
+    if (isTest) 'is_test': true,
   };
 }
 

@@ -29,8 +29,6 @@ class DeviceDebugLogRecord {
 
 /// Persiste y consulta `device_debug_logs` por usuario autenticado en Supabase.
 class DebugLogRepository {
-  static const int _maxPayloadChars = 115000;
-
   Future<void> upsertDeviceLogs({
     required String deviceLabel,
     required String appVersion,
@@ -44,10 +42,7 @@ class DebugLogRepository {
     final clippedLabel =
         safeLabel.length > 80 ? safeLabel.substring(0, 80) : safeLabel;
 
-    var joined = lines.join('\n');
-    if (joined.length > _maxPayloadChars) {
-      joined = joined.substring(0, _maxPayloadChars);
-    }
+    final joined = lines.join('\n');
 
     await SupabaseService.client.from('device_debug_logs').upsert({
       'user_id': user.id,
