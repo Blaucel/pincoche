@@ -6,8 +6,12 @@ class AppConfig {
   const AppConfig._();
 
   static const String appName = 'pinCoche';
-  static const String defaultVersion = '0.4.0';
+  static const String defaultVersion = '0.5.0';
   static const String developerName = 'Blaucel';
+  static const String githubReleasesUrl =
+      'https://github.com/Blaucel/pincoche/releases/latest';
+  static const String privacyPolicyUrl =
+      'https://github.com/Blaucel/pincoche/blob/main/PRIVACY.md';
 
   static const bool demoMode = bool.fromEnvironment(
     'DEMO_MODE',
@@ -32,6 +36,10 @@ class AppConfig {
   /// Estilo vectorial open-source basado en OpenStreetMap (OpenFreeMap Liberty).
   static const String mapStyleUrl =
       'https://tiles.openfreemap.org/styles/liberty';
+
+  /// Estilo vectorial oscuro open-source basado en OpenStreetMap (OpenFreeMap Dark).
+  static const String darkMapStyleUrl =
+      'https://tiles.openfreemap.org/styles/dark';
 
   /// Estilo de respaldo con tiles raster estándar de OpenStreetMap.
   static const String fallbackOsmRasterStyleJson = '''

@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/config/app_config.dart';
+import '../../core/widgets/privacy_policy_dialog.dart';
 import 'auth_view_model.dart';
 import 'google_web_button.dart';
 
@@ -151,6 +152,13 @@ class LoginView extends StatelessWidget {
                         textAlign: TextAlign.center,
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Center(
+                        child: TextButton(
+                          onPressed: () => PrivacyPolicyDialog.show(context),
+                          child: const Text('Política de privacidad'),
                         ),
                       ),
                     ],

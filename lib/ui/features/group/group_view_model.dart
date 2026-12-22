@@ -259,4 +259,44 @@ class GroupViewModel extends ChangeNotifier {
       notifyListeners();
     }
   }
+
+  Future<bool> renameActiveGroup(String newName) async {
+    final group = _activeGroup;
+    final trimmed = newName.trim();
+    if (group == null || trimmed.isEmpty) return false;
+    _errorMessage = null;
+    try {
+      await _groupRepository.renameGroup(groupId: group.id, name: trimmed);
+      await loadAll();
+      return true;
+    } catch (e) {
+      _errorMessage = ErrorFormatter.friendlyMessage(
+        e,
+        fallback: 'No se pudo renombrar el grupo.',
+      );
+      notifyListeners();
+      return false;
+    }
+  }
+
+  Future<bool> transferAdminTo(String newAdminUserId) async {
+    final group = _activeGroup;
+    if (group == null || !group.isAdmin) return false;
+    _errorMessage = null;
+    try {
+      await _groupRepository.transferAdminRole(
+        groupId: group.id,
+        newAdminUserId: newAdminUserId,
+      );
+      await loadAll();
+      return true;
+    } catch (e) {
+      _errorMessage = ErrorFormatter.friendlyMessage(
+        e,
+        fallback: 'No se pudo transferir el rol de administrador.',
+      );
+      notifyListeners();
+      return false;
+    }
+  }
 }

@@ -16,6 +16,7 @@ class UserAccountSheet extends StatelessWidget {
     required this.onOpenGroupManagement,
     required this.onScanQr,
     required this.onSignOut,
+    this.onDeleteAccount,
   });
 
   final String userDisplayName;
@@ -27,6 +28,7 @@ class UserAccountSheet extends StatelessWidget {
   final VoidCallback onOpenGroupManagement;
   final VoidCallback onScanQr;
   final VoidCallback onSignOut;
+  final VoidCallback? onDeleteAccount;
 
   @override
   Widget build(BuildContext context) {
@@ -139,6 +141,24 @@ class UserAccountSheet extends StatelessWidget {
                 onSignOut();
               },
             ),
+            if (onDeleteAccount != null)
+              ListTile(
+                leading: Icon(
+                  Icons.delete_forever_rounded,
+                  color: colors.error.withValues(alpha: 0.85),
+                ),
+                title: Text(
+                  'Eliminar cuenta y datos',
+                  style: TextStyle(
+                    color: colors.error.withValues(alpha: 0.9),
+                    fontSize: 13.5,
+                  ),
+                ),
+                onTap: () {
+                  Navigator.pop(context);
+                  onDeleteAccount!();
+                },
+              ),
           ],
         ),
       ),

@@ -15,6 +15,7 @@ import '../../../domain/models/user_avatar.dart';
 import '../../../domain/models/vehicle.dart';
 import '../../../domain/models/walking_route.dart';
 import '../../../features/tracking/background_tracking_service.dart';
+import '../../core/widgets/update_available_dialog.dart';
 import '../../core/widgets/user_avatar_picker_dialog.dart';
 import 'developer_menu_view.dart';
 import 'history_bottom_sheet.dart';
@@ -28,6 +29,7 @@ import 'walking_steps_sheet.dart';
 import 'widgets/active_route_card.dart';
 import 'widgets/map_drawer.dart';
 import 'widgets/map_top_bar.dart';
+import 'widgets/offline_queue_banner.dart';
 import 'widgets/user_account_sheet.dart';
 
 /// Pantalla principal centrada en el mapa open-source (MapLibre + OpenStreetMap).
@@ -42,10 +44,13 @@ class MapHomeView extends StatefulWidget {
     required this.userAvatar,
     this.userGooglePhotoUrl,
     required this.appVersion,
+    this.themeMode = ThemeMode.system,
+    this.onThemeModeChanged,
     required this.onUpdateUserAvatar,
     required this.onOpenGroupManagement,
     required this.onScanQr,
     required this.onSignOut,
+    this.onDeleteAccount,
   });
 
   final MapViewModel viewModel;
@@ -56,10 +61,13 @@ class MapHomeView extends StatefulWidget {
   final UserAvatarPreference userAvatar;
   final String? userGooglePhotoUrl;
   final String appVersion;
+  final ThemeMode themeMode;
+  final ValueChanged<ThemeMode>? onThemeModeChanged;
   final ValueChanged<UserAvatarPreference> onUpdateUserAvatar;
   final VoidCallback onOpenGroupManagement;
   final VoidCallback onScanQr;
   final VoidCallback onSignOut;
+  final VoidCallback? onDeleteAccount;
 
   @override
   State<MapHomeView> createState() => _MapHomeViewState();
@@ -80,8 +88,21 @@ class _MapHomeViewState extends State<MapHomeView>
   LatLng? _pickedMapCenter;
   Offset? _pendingScreenPos;
   bool _isProjectingPending = false;
+  Brightness? _lastBrightness;
   int _cameraMoveSeq = 0;
   final Set<String> _registeredMarkerImages = {};
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final nextBrightness = Theme.of(context).brightness;
+    if (_lastBrightness != null && _lastBrightness != nextBrightness) {
+      _styleLoaded = false;
+      _mapController = null;
+      _registeredMarkerImages.clear();
+    }
+    _lastBrightness = nextBrightness;
+  }
 
   @override
   void initState() {
@@ -937,9 +958,22 @@ class _MapHomeViewState extends State<MapHomeView>
           onOpenGroupManagement: widget.onOpenGroupManagement,
           onScanQr: widget.onScanQr,
           onSignOut: widget.onSignOut,
+          onDeleteAccount: widget.onDeleteAccount == null
+              ? null
+              : () => unawaited(_confirmDeleteAccount()),
         ),
       ),
     );
+  }
+
+  Future<void> _confirmDeleteAccount() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (_) => const _DeleteAccountDialog(),
+    );
+    if (confirmed == true && mounted) {
+      widget.onDeleteAccount?.call();
+    }
   }
 
   Future<void> _openAvatarPicker() async {
@@ -1018,6 +1052,23 @@ class _MapHomeViewState extends State<MapHomeView>
                 ),
               );
             },
+            onShowUpdateDialog: () {
+              unawaited(
+                widget.storage.appendDebugLog(
+                  '[TEST MODALES] Mostrado aviso de «Nueva versión disponible».',
+                ),
+              );
+              unawaited(
+                UpdateAvailableDialog.show(
+                  context,
+                  currentVersion: widget.appVersion,
+                  latestVersion: '0.6.0',
+                  notes:
+                      '• Mejoras de estabilidad en segundo plano.\n• Modo oscuro automático.\n• Ejemplo de aviso de actualización.',
+                  isTest: true,
+                ),
+              );
+            },
             onSimulateSessionDrop: () async {
               if (widget.viewModel.pendingConfirmation == null) {
                 await widget.viewModel.triggerTestSingleVehiclePrompt();
@@ -1073,6 +1124,8 @@ class _MapHomeViewState extends State<MapHomeView>
             isPaused: widget.viewModel.isPaused,
             isListeningRealGps: widget.viewModel.isListeningRealGps,
             showDeveloperMenuOption: allowDevMenu,
+            themeMode: widget.themeMode,
+            onThemeModeChanged: widget.onThemeModeChanged,
             appVersion: widget.appVersion,
             hasBackgroundPermission: widget.viewModel.hasBackgroundPermission,
             isIgnoringBatteryOptimizations:
@@ -1110,12 +1163,20 @@ class _MapHomeViewState extends State<MapHomeView>
           ),
           body: Stack(
             children: [
-              MapLibreMap(
-                initialCameraPosition: CameraPosition(
-                  target: initialTarget,
-                  zoom: initialZoom,
-                ),
-                styleString: AppConfig.mapStyleUrl,
+              Builder(
+                builder: (context) {
+                  final isDark =
+                      Theme.of(context).brightness == Brightness.dark;
+                  final mapStyleUrl = isDark
+                      ? AppConfig.darkMapStyleUrl
+                      : AppConfig.mapStyleUrl;
+                  return MapLibreMap(
+                    key: ValueKey('map_style_${isDark ? 'dark' : 'light'}'),
+                    initialCameraPosition: CameraPosition(
+                      target: initialTarget,
+                      zoom: initialZoom,
+                    ),
+                    styleString: mapStyleUrl,
                 trackCameraPosition: true,
                 onCameraMove: (_) {
                   if (widget.viewModel.pendingConfirmation != null &&
@@ -1237,6 +1298,8 @@ class _MapHomeViewState extends State<MapHomeView>
                     }
                   } catch (_) {}
                   unawaited(_syncMapAnnotations());
+                },
+                  );
                 },
               ),
               if (pendingConf != null &&
@@ -1360,6 +1423,22 @@ class _MapHomeViewState extends State<MapHomeView>
                           backgroundColor: colors.errorContainer,
                         ),
                       ),
+                    if (widget.viewModel.shouldShowOfflineBanner)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+                        child: OfflineQueueBanner(
+                          pendingCount:
+                              widget.viewModel.pendingUploadsCount > 0
+                                  ? widget.viewModel.pendingUploadsCount
+                                  : 1,
+                          isTest: widget.viewModel.isTestOfflineBanner,
+                          onRetry: () =>
+                              unawaited(widget.viewModel.retryPendingUploads()),
+                          onDismiss: widget.viewModel.isTestOfflineBanner
+                              ? widget.viewModel.dismissOfflineBanner
+                              : null,
+                        ),
+                      ),
                     const Spacer(),
                     if (pendingConf != null && !_isPickingLocation)
                       Padding(
@@ -1446,6 +1525,65 @@ class _MapHomeViewState extends State<MapHomeView>
           ),
         );
       },
+    );
+  }
+}
+
+class _DeleteAccountDialog extends StatefulWidget {
+  const _DeleteAccountDialog();
+
+  @override
+  State<_DeleteAccountDialog> createState() => _DeleteAccountDialogState();
+}
+
+class _DeleteAccountDialogState extends State<_DeleteAccountDialog> {
+  final TextEditingController _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final canConfirm = _controller.text.trim().toUpperCase() == 'ELIMINAR';
+    final colors = Theme.of(context).colorScheme;
+    return AlertDialog(
+      icon: Icon(Icons.delete_forever_rounded, color: colors.error, size: 32),
+      title: const Text('Eliminar cuenta y datos'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              'Esta acción es permanente: borrará tu perfil, tus logs de diagnóstico y tu acceso. Si eres el único miembro de tu grupo, también se eliminarán sus vehículos. Si hay otros familiares, la administración se transferirá automáticamente.',
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _controller,
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(
+                labelText: 'Escribe ELIMINAR para confirmar',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton(
+          onPressed:
+              canConfirm ? () => Navigator.of(context).pop(true) : null,
+          style: FilledButton.styleFrom(backgroundColor: colors.error),
+          child: const Text('Eliminar cuenta'),
+        ),
+      ],
     );
   }
 }

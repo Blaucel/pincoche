@@ -122,6 +122,7 @@ void main() {
           onShowManualParkDialog: () {},
           onShowLongPressDialog: () {},
           onShowDisclosureDialog: () {},
+          onShowUpdateDialog: () {},
           onSimulateSessionDrop: () async {},
         ),
       ),
@@ -131,11 +132,26 @@ void main() {
     expect(vm.persistTestModalsToDb, isFalse);
     expect(find.text('Menú de desarrollador'), findsOneWidget);
     expect(find.text('Guardar cambios reales en BD'), findsOneWidget);
-    expect(find.text('Confirmación · 1 vehículo'), findsOneWidget);
-    expect(find.text('Confirmación · Varios vehículos'), findsOneWidget);
-
     await tester.tap(find.byType(Switch));
     await tester.pump();
     expect(vm.persistTestModalsToDb, isTrue);
+
+    expect(find.text('Confirmación · 1 vehículo'), findsOneWidget);
+    expect(find.text('Confirmación · Varios vehículos'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Aviso «Sin conexión / cola pendiente»'),
+      120,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(
+      find.text('Aviso «Sin conexión / cola pendiente»'),
+      findsOneWidget,
+    );
+    await tester.scrollUntilVisible(
+      find.text('Aviso «Nueva versión disponible»'),
+      120,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Aviso «Nueva versión disponible»'), findsOneWidget);
   });
 }

@@ -136,6 +136,35 @@ class AuthViewModel extends ChangeNotifier {
     }
   }
 
+  Future<bool> deleteAccount() async {
+    _lastSignOutWasExplicit = true;
+    if (_isDemoSignedIn) {
+      _isDemoSignedIn = false;
+      _errorMessage = null;
+      notifyListeners();
+      return true;
+    }
+
+    _isLoading = true;
+    _errorMessage = null;
+    notifyListeners();
+    try {
+      await _authRepository.deleteMyAccount();
+      _user = null;
+      return true;
+    } catch (e) {
+      _lastSignOutWasExplicit = false;
+      _errorMessage = ErrorFormatter.friendlyMessage(
+        e,
+        fallback: 'No se pudo eliminar la cuenta. Reinténtalo en unos segundos.',
+      );
+      return false;
+    } finally {
+      _isLoading = false;
+      notifyListeners();
+    }
+  }
+
   @override
   void dispose() {
     unawaited(_subscription?.cancel());

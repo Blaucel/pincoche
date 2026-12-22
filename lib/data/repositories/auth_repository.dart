@@ -29,6 +29,10 @@ class AuthRepository {
     await _authService.signOut();
   }
 
+  Future<void> deleteMyAccount() async {
+    await _authService.deleteMyAccount();
+  }
+
   void dispose() {
     _authService.dispose();
   }

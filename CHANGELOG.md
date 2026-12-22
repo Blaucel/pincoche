@@ -2,6 +2,21 @@
 
 Todos los cambios relevantes de este proyecto se documentan aquí siguiendo [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y [Semantic Versioning](https://semver.org/lang/es/).
 
+## [0.5.0] - 2026-12-22
+
+### Añadido
+- **Privacidad, licencia y preparación para Google Play:**
+  - Botón **«Eliminar cuenta y datos»** con doble confirmación (`ELIMINAR`) y RPC seguro `public.delete_my_account()` ([007_account_deletion_and_group_admin.sql](supabase/migrations/007_account_deletion_and_group_admin.sql)) que transfiere automáticamente la administración si quedan otros familiares en el grupo.
+  - [PRIVACY.md](PRIVACY.md) y diálogo legible de **Política de privacidad** accesible desde Login y *Acerca de*.
+  - [LICENSE](LICENSE) (MIT), [TODO.md](TODO.md) (firma `release`, logs alfa, Supabase gratuito y requisitos de Play Store) y limpieza del `TODO` de plantilla en `android/app/build.gradle.kts`.
+- **Estabilidad y avisos:**
+  - Captura global de errores no controlados (`GlobalErrorHandler`: `FlutterError.onError`, `PlatformDispatcher.instance.onError` y `ErrorWidget.builder` amable) registrándolos automáticamente en los logs con prefijo `[ERROR GLOBAL]`.
+  - Aviso visual flotante **«Sin conexión / cola pendiente»** (`OfflineQueueBanner`) con botón de reintento, también testable desde el Menú de desarrollador.
+- **Modo oscuro completo:** tema Material 3 oscuro (`AppTheme.dark()`), mapa nocturno de OpenFreeMap (`styles/dark`) y selector **Auto / Claro / Oscuro** persistente en el menú lateral.
+- **Gestión avanzada del grupo familiar:** **renombrar grupo** y **transferir rol de administrador** mediante el RPC atómico `public.transfer_group_admin()`.
+- **Aviso opcional de versión nueva:** `UpdateAvailableDialog` con enlace a GitHub Releases y acceso de prueba en el **Menú de desarrollador**.
+- **Accesibilidad:** test automatizado con fuente ampliada (`1.6x`) en modo oscuro verificando ausencia de desbordamientos en las tarjetas principales.
+
 ## [0.4.0] - 2026-12-22
 
 ### Añadido

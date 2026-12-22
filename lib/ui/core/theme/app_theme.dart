@@ -1,20 +1,25 @@
 import 'package:material_ui/material_ui.dart';
 
-/// Tema Material 3 limpio y legible en exteriores para `pinCoche`.
+/// Temas Material 3 (claro y oscuro) legibles en exteriores y de noche para `pinCoche`.
 class AppTheme {
   const AppTheme._();
 
   static const Color primarySeed = Color(0xFF0D9488);
   static const Color secondaryAccent = Color(0xFF0F172A);
 
-  static ThemeData light() {
+  static ThemeData light() => _build(Brightness.light);
+
+  static ThemeData dark() => _build(Brightness.dark);
+
+  static ThemeData _build(Brightness brightness) {
     final colorScheme = ColorScheme.fromSeed(
       seedColor: primarySeed,
-      brightness: Brightness.light,
+      brightness: brightness,
     );
 
     return ThemeData(
       useMaterial3: true,
+      brightness: brightness,
       colorScheme: colorScheme,
       appBarTheme: AppBarTheme(
         centerTitle: false,

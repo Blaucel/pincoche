@@ -25,6 +25,7 @@ class TrackingStorageService {
   static const _kWakeLockRenewKey = 'pincoche_wakelock_renew_ms';
   static const _kDeviceModelKey = 'pincoche_device_model';
   static const _kActivityPermGrantedKey = 'pincoche_activity_perm_granted';
+  static const _kThemeModeKey = 'pincoche_theme_mode';
 
   static final RegExp _singleSyncLineRe = RegExp(
     r'^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\] Sincronización en segundo plano: (\d+) vehículos actualizados\.$',
@@ -300,6 +301,22 @@ class TrackingStorageService {
   Future<void> setActivityRecognitionGranted(bool granted) async {
     final prefs = await _prefs(reload: false);
     await prefs.setBool(_kActivityPermGrantedKey, granted);
+  }
+
+  /// Devuelve el modo de tema guardado (`'system'`, `'light'` o `'dark'`).
+  Future<String> loadThemeMode() async {
+    final prefs = await _prefs(reload: false);
+    final raw = prefs.getString(_kThemeModeKey);
+    if (raw == 'light' || raw == 'dark') return raw!;
+    return 'system';
+  }
+
+  Future<void> saveThemeMode(String mode) async {
+    final prefs = await _prefs(reload: false);
+    await prefs.setString(
+      _kThemeModeKey,
+      (mode == 'light' || mode == 'dark') ? mode : 'system',
+    );
   }
 
   Future<void> setDrivingWakeLock(bool active) async {

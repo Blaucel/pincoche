@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 import 'core/config/app_config.dart';
+import 'core/utils/global_error_handler.dart';
 import 'data/repositories/auth_repository.dart';
 import 'data/repositories/demo_repositories.dart';
 import 'data/repositories/group_repository.dart';
@@ -31,6 +32,7 @@ Future<void> main() async {
   await SupabaseService.initialize();
 
   final storage = TrackingStorageService();
+  GlobalErrorHandler.install(storage: storage);
   final trackingService = BackgroundTrackingService(storage: storage);
   await trackingService.configure();
 
@@ -68,6 +70,7 @@ class _PinCocheAppState extends State<PinCocheApp> {
   String? _loadedUserId;
   bool _mapInitializedForUser = false;
   String _appVersion = AppConfig.defaultVersion;
+  ThemeMode _themeMode = ThemeMode.system;
   UserAvatarPreference _userAvatar = const UserAvatarPreference();
 
   @override
@@ -101,8 +104,34 @@ class _PinCocheAppState extends State<PinCocheApp> {
     _authViewModel.addListener(_onAuthChanged);
     _groupViewModel.addListener(_onGroupsChanged);
     unawaited(_loadAppVersion());
+    unawaited(_loadThemeMode());
     unawaited(_loadUserAvatar());
     _onAuthChanged();
+  }
+
+  Future<void> _loadThemeMode() async {
+    try {
+      final raw = await widget.storage.loadThemeMode();
+      if (!mounted) return;
+      setState(() {
+        _themeMode = switch (raw) {
+          'light' => ThemeMode.light,
+          'dark' => ThemeMode.dark,
+          _ => ThemeMode.system,
+        };
+      });
+    } catch (_) {}
+  }
+
+  void _updateThemeMode(ThemeMode mode) {
+    setState(() => _themeMode = mode);
+    unawaited(
+      widget.storage.saveThemeMode(switch (mode) {
+        ThemeMode.light => 'light',
+        ThemeMode.dark => 'dark',
+        ThemeMode.system => 'system',
+      }),
+    );
   }
 
   Future<void> _loadAppVersion() async {
@@ -194,6 +223,8 @@ class _PinCocheAppState extends State<PinCocheApp> {
       title: AppConfig.appName,
       debugShowCheckedModeBanner: false,
       theme: AppTheme.light(),
+      darkTheme: AppTheme.dark(),
+      themeMode: _themeMode,
       home: ListenableBuilder(
         listenable: Listenable.merge([_authViewModel, _groupViewModel]),
         builder: (context, _) {
@@ -225,6 +256,8 @@ class _PinCocheAppState extends State<PinCocheApp> {
               userAvatar: _userAvatar,
               userGooglePhotoUrl: _authViewModel.userGooglePhotoUrl,
               appVersion: _appVersion,
+              themeMode: _themeMode,
+              onThemeModeChanged: _updateThemeMode,
               onUpdateUserAvatar: _updateUserAvatar,
               onOpenGroupManagement: () {
                 Navigator.of(context).push(
@@ -254,6 +287,7 @@ class _PinCocheAppState extends State<PinCocheApp> {
                 }
               },
               onSignOut: _authViewModel.signOut,
+              onDeleteAccount: () => unawaited(_authViewModel.deleteAccount()),
             );
           }
 

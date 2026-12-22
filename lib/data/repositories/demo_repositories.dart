@@ -173,6 +173,53 @@ class DemoGroupRepository extends GroupRepository {
   }
 
   @override
+  Future<void> renameGroup({
+    required String groupId,
+    required String name,
+  }) async {
+    final idx = _groups.indexWhere((g) => g.id == groupId);
+    if (idx == -1) return;
+    final old = _groups[idx];
+    _groups[idx] = FamilyGroup(
+      id: old.id,
+      name: name.trim(),
+      role: old.role,
+      createdAt: old.createdAt,
+    );
+  }
+
+  @override
+  Future<void> transferAdminRole({
+    required String groupId,
+    required String newAdminUserId,
+  }) async {
+    final gIdx = _groups.indexWhere((g) => g.id == groupId);
+    if (gIdx != -1) {
+      final old = _groups[gIdx];
+      _groups[gIdx] = FamilyGroup(
+        id: old.id,
+        name: old.name,
+        role: GroupRole.member,
+        createdAt: old.createdAt,
+      );
+    }
+    final list = _membersByGroup[groupId];
+    if (list == null) return;
+    _membersByGroup[groupId] = list.map((m) {
+      final role = m.userId == newAdminUserId
+          ? GroupRole.admin
+          : (m.userId == demoUserId ? GroupRole.member : m.role);
+      return GroupMember(
+        userId: m.userId,
+        displayName: m.displayName,
+        avatarUrl: m.avatarUrl,
+        role: role,
+        joinedAt: m.joinedAt,
+      );
+    }).toList();
+  }
+
+  @override
   Future<GroupInvite> createQrInvite({
     required String groupId,
     required String groupName,

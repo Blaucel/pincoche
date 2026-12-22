@@ -164,6 +164,29 @@ class GroupRepository {
         .eq('user_id', userId);
   }
 
+  Future<void> renameGroup({
+    required String groupId,
+    required String name,
+  }) async {
+    await SupabaseService.client
+        .from('family_groups')
+        .update({'name': name.trim()})
+        .eq('id', groupId);
+  }
+
+  Future<void> transferAdminRole({
+    required String groupId,
+    required String newAdminUserId,
+  }) async {
+    await SupabaseService.client.rpc(
+      'transfer_group_admin',
+      params: {
+        'target_group_id': groupId,
+        'new_admin_user_id': newAdminUserId,
+      },
+    );
+  }
+
   Future<GroupInvite> createQrInvite({
     required String groupId,
     required String groupName,

@@ -294,7 +294,15 @@ void main() {
     expect(vm.vehicles.length, initialVehicleCount - 1);
 
     // 3. Cancelar expulsión de miembro mantiene los miembros intactos
-    await tester.tap(find.byTooltip('Quitar miembro').first);
+    final removeBtn = find.byTooltip('Quitar miembro').first;
+    await tester.scrollUntilVisible(
+      removeBtn,
+      250,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(removeBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(removeBtn);
     await tester.pumpAndSettle();
     expect(find.text('Quitar miembro'), findsOneWidget);
     await tester.tap(find.text('Cancelar'));
@@ -302,7 +310,9 @@ void main() {
     expect(vm.members.length, initialMemberCount);
 
     // 4. Confirmar expulsión de miembro sí lo elimina
-    await tester.tap(find.byTooltip('Quitar miembro').first);
+    await tester.ensureVisible(removeBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(removeBtn);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Quitar'));
     await tester.pumpAndSettle();
@@ -403,6 +413,8 @@ void main() {
         File('supabase/migrations/005_alpha_logs_and_vehicle_icons.sql').readAsStringSync();
     final unlimitedLogsSql =
         File('supabase/migrations/006_unlimited_alpha_logs.sql').readAsStringSync();
+    final accountAdminSql =
+        File('supabase/migrations/007_account_deletion_and_group_admin.sql').readAsStringSync();
 
     for (final sql in [schemaSql, migrationSql]) {
       expect(sql, contains('revoke all on all tables in schema public from anon;'));
@@ -420,6 +432,15 @@ void main() {
     }
     expect(unlimitedLogsSql, contains('drop constraint if exists device_debug_logs_logs_text_check'));
     expect(schemaSql, isNot(contains('<= 120000')));
+    for (final sql in [schemaSql, accountAdminSql]) {
+      expect(sql, contains('delete_my_account'));
+      expect(sql, contains('transfer_group_admin'));
+      expect(sql, contains('revoke all on function public.delete_my_account() from public, anon;'));
+      expect(sql, contains('revoke all on function public.transfer_group_admin(uuid, uuid) from public, anon;'));
+    }
+    expect(File('LICENSE').existsSync(), isTrue);
+    expect(File('PRIVACY.md').existsSync(), isTrue);
+    expect(File('TODO.md').existsSync(), isTrue);
     for (final sql in [schemaSql, cotravelSql, cotravelExpandedSql]) {
       expect(sql, contains('deduplicate_recent_parking_before_insert'));
       expect(sql, contains('trg_zz_deduplicate_recent_parking'));

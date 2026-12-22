@@ -126,6 +126,17 @@ class MapViewModel extends ChangeNotifier {
   bool _persistTestModalsToDb = false;
   bool get persistTestModalsToDb => _persistTestModalsToDb;
 
+  int _pendingUploadsCount = 0;
+  int get pendingUploadsCount => _pendingUploadsCount;
+
+  bool _isTestOfflineBanner = false;
+  bool get isTestOfflineBanner => _isTestOfflineBanner;
+
+  bool _offlineBannerDismissed = false;
+  bool get shouldShowOfflineBanner =>
+      !_offlineBannerDismissed &&
+      (_pendingUploadsCount > 0 || _isTestOfflineBanner);
+
   bool _isSimulatingDrive = false;
   bool get isSimulatingDrive => _isSimulatingDrive;
 
@@ -891,6 +902,10 @@ class MapViewModel extends ChangeNotifier {
   Future<void> refreshParkings() async {
     final ids = _vehicles.map((v) => v.id).toList();
     try {
+      _pendingUploadsCount = (await _storage.loadPendingUploads()).length;
+      if (_pendingUploadsCount > 0) {
+        _offlineBannerDismissed = false;
+      }
       if (!isDemoMode) {
         final uploaded = await flushPendingParkingUploads(
           storage: _storage,
@@ -1254,6 +1269,36 @@ class MapViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> triggerTestOfflineBanner() async {
+    _isTestOfflineBanner = true;
+    _offlineBannerDismissed = false;
+    await _storage.appendDebugLog(
+      '[TEST MODALES] Mostrado aviso de «Sin conexión / cola pendiente».',
+    );
+    _debugLogs = await _storage.loadDebugLogs();
+    notifyListeners();
+  }
+
+  void dismissOfflineBanner() {
+    _offlineBannerDismissed = true;
+    _isTestOfflineBanner = false;
+    notifyListeners();
+  }
+
+  Future<void> retryPendingUploads() async {
+    if (_isTestOfflineBanner && _pendingUploadsCount == 0) {
+      await _storage.appendDebugLog(
+        '[TEST MODALES] Reintento simulado de cola offline completado.',
+      );
+      _debugLogs = await _storage.loadDebugLogs();
+      _isTestOfflineBanner = false;
+      _statusMessage = '[TEST MODALES] Cola offline reintentada correctamente.';
+      notifyListeners();
+      return;
+    }
+    await refreshParkings();
+  }
+
   Future<void> triggerTestAutoParkedNotice() async {
     final name = _selectedVehicle?.name ?? 'Vehículo de prueba';
     await _storage.appendDebugLog(
@@ -1551,6 +1596,9 @@ class MapViewModel extends ChangeNotifier {
     _isSimulatingDrive = false;
     _isCalculatingRoute = false;
     _persistTestModalsToDb = false;
+    _pendingUploadsCount = 0;
+    _isTestOfflineBanner = false;
+    _offlineBannerDismissed = false;
     _isBusy = false;
 
     if (wipeLocalData) {

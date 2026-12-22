@@ -13,6 +13,7 @@ class DeveloperMenuView extends StatelessWidget {
     required this.onShowManualParkDialog,
     required this.onShowLongPressDialog,
     required this.onShowDisclosureDialog,
+    required this.onShowUpdateDialog,
     required this.onSimulateSessionDrop,
   });
 
@@ -20,6 +21,7 @@ class DeveloperMenuView extends StatelessWidget {
   final VoidCallback onShowManualParkDialog;
   final VoidCallback onShowLongPressDialog;
   final VoidCallback onShowDisclosureDialog;
+  final VoidCallback onShowUpdateDialog;
   final Future<void> Function() onSimulateSessionDrop;
 
   @override
@@ -36,11 +38,15 @@ class DeveloperMenuView extends StatelessWidget {
             padding: const EdgeInsets.all(16),
             children: [
               Card(
-                color: const Color(0xFFFEF3C7),
+                color: theme.brightness == Brightness.dark
+                    ? const Color(0xFF451A03)
+                    : const Color(0xFFFEF3C7),
                 child: SwitchListTile(
-                  secondary: const Icon(
+                  secondary: Icon(
                     Icons.shield_outlined,
-                    color: Color(0xFF92400E),
+                    color: theme.brightness == Brightness.dark
+                        ? const Color(0xFFFDE68A)
+                        : const Color(0xFF92400E),
                   ),
                   title: const Text(
                     'Guardar cambios reales en BD',
@@ -94,6 +100,28 @@ class DeveloperMenuView extends StatelessWidget {
                 buttonLabel: 'Mostrar',
                 onPressed: () =>
                     unawaited(viewModel.triggerTestAutoParkedNotice()),
+              ),
+              _DevActionCard(
+                icon: Icons.cloud_off_rounded,
+                title: 'Aviso «Sin conexión / cola pendiente»',
+                subtitle:
+                    'Muestra sobre el mapa el banner flotante de cola offline pendiente.',
+                buttonLabel: 'Mostrar',
+                onPressed: () {
+                  Navigator.of(context).pop();
+                  unawaited(viewModel.triggerTestOfflineBanner());
+                },
+              ),
+              _DevActionCard(
+                icon: Icons.system_update_rounded,
+                title: 'Aviso «Nueva versión disponible»',
+                subtitle:
+                    'Muestra el diálogo opcional de actualización con enlace a GitHub Releases.',
+                buttonLabel: 'Mostrar',
+                onPressed: () {
+                  Navigator.of(context).pop();
+                  onShowUpdateDialog();
+                },
               ),
               _DevActionCard(
                 icon: Icons.add_location_alt_outlined,

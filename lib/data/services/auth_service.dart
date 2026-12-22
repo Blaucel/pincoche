@@ -156,6 +156,14 @@ class AuthService {
     }
   }
 
+  Future<void> deleteMyAccount() async {
+    if (!SupabaseService.isReady) {
+      throw StateError('Supabase no está configurado.');
+    }
+    await SupabaseService.client.rpc('delete_my_account');
+    await signOut();
+  }
+
   void dispose() {
     unawaited(_webAuthSub?.cancel());
     _webAuthSub = null;

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../core/config/app_config.dart';
 import '../../../../domain/models/vehicle.dart';
+import '../../../core/widgets/privacy_policy_dialog.dart';
 
 /// Menú lateral con controles de mapa, privacidad GPS, gestión familiar e información de la app.
 class MapDrawer extends StatelessWidget {
@@ -16,6 +17,8 @@ class MapDrawer extends StatelessWidget {
     required this.isPaused,
     required this.isListeningRealGps,
     this.showDeveloperMenuOption = false,
+    this.themeMode = ThemeMode.system,
+    this.onThemeModeChanged,
     required this.appVersion,
     this.hasBackgroundPermission = true,
     this.isIgnoringBatteryOptimizations = true,
@@ -40,6 +43,8 @@ class MapDrawer extends StatelessWidget {
   final bool isPaused;
   final bool isListeningRealGps;
   final bool showDeveloperMenuOption;
+  final ThemeMode themeMode;
+  final ValueChanged<ThemeMode>? onThemeModeChanged;
   final String appVersion;
   final bool hasBackgroundPermission;
   final bool isIgnoringBatteryOptimizations;
@@ -109,6 +114,13 @@ class MapDrawer extends StatelessWidget {
             ],
           ),
           actions: [
+            TextButton(
+              onPressed: () {
+                Navigator.of(dialogContext).pop();
+                PrivacyPolicyDialog.show(context);
+              },
+              child: const Text('Privacidad'),
+            ),
             FilledButton(
               onPressed: () => Navigator.of(dialogContext).pop(),
               child: const Text('Cerrar'),
@@ -342,13 +354,56 @@ class MapDrawer extends StatelessWidget {
                         onOpenDeveloperMenu!();
                       },
                     ),
+                  if (onThemeModeChanged != null) ...[
+                    const Divider(),
+                    const Padding(
+                      padding: EdgeInsets.fromLTRB(16, 8, 16, 8),
+                      child: Text(
+                        'APARIENCIA',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      child: SegmentedButton<ThemeMode>(
+                        showSelectedIcon: false,
+                        segments: const [
+                          ButtonSegment(
+                            value: ThemeMode.system,
+                            icon: Icon(Icons.brightness_auto_rounded, size: 16),
+                            label: Text('Auto'),
+                          ),
+                          ButtonSegment(
+                            value: ThemeMode.light,
+                            icon: Icon(Icons.light_mode_rounded, size: 16),
+                            label: Text('Claro'),
+                          ),
+                          ButtonSegment(
+                            value: ThemeMode.dark,
+                            icon: Icon(Icons.dark_mode_rounded, size: 16),
+                            label: Text('Oscuro'),
+                          ),
+                        ],
+                        selected: {themeMode},
+                        onSelectionChanged: (sel) {
+                          if (sel.isNotEmpty) onThemeModeChanged!(sel.first);
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                  ],
                   const Divider(),
                   const Padding(
                     padding: EdgeInsets.fromLTRB(16, 8, 16, 4),
                     child: Text(
                       'GRUPO FAMILIAR',
-                      style:
-                          TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ),
                   ListTile(

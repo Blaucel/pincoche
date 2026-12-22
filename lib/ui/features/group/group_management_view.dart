@@ -104,6 +104,47 @@ class GroupManagementView extends StatelessWidget {
     }
   }
 
+  Future<void> _showRenameGroupDialog(
+    BuildContext context,
+    FamilyGroup group,
+  ) async {
+    final newName = await showDialog<String>(
+      context: context,
+      builder: (_) => _RenameGroupDialog(initialName: group.name),
+    );
+    if (newName != null && newName.isNotEmpty && newName != group.name) {
+      await viewModel.renameActiveGroup(newName);
+    }
+  }
+
+  Future<void> _confirmTransferAdmin(
+    BuildContext context,
+    GroupMember member,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Transferir administración'),
+        content: Text(
+          '¿Seguro que quieres hacer administrador a «${member.displayName}»? Pasarás a ser miembro normal de este grupo.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Transferir'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      await viewModel.transferAdminTo(member.userId);
+    }
+  }
+
   Future<void> _confirmRemoveMember(
     BuildContext context,
     GroupMember member,
@@ -207,8 +248,32 @@ class GroupManagementView extends StatelessWidget {
                     if (g != null) viewModel.selectGroup(g);
                   },
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 12),
               ],
+              Card(
+                child: ListTile(
+                  leading: const Icon(Icons.home_work_outlined),
+                  title: Text(
+                    activeGroup.name,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  subtitle: Text(
+                    activeGroup.isAdmin ? 'Eres administrador' : 'Miembro',
+                  ),
+                  trailing: activeGroup.isAdmin
+                      ? IconButton(
+                          icon: const Icon(Icons.edit_outlined),
+                          tooltip: 'Renombrar grupo',
+                          onPressed: () => unawaited(
+                            _showRenameGroupDialog(context, activeGroup),
+                          ),
+                        )
+                      : null,
+                ),
+              ),
+              const SizedBox(height: 16),
               _GroupVehiclesCard(
                 activeGroup: activeGroup,
                 vehicles: groupVehicles,
@@ -292,11 +357,26 @@ class GroupManagementView extends StatelessWidget {
                           subtitle: Text(
                             m.role.value == 'admin' ? 'Administrador' : 'Miembro',
                           ),
-                          trailing: (activeGroup.isAdmin &&
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (activeGroup.isAdmin &&
+                                  m.userId != currentUserId &&
+                                  m.role.value != 'admin')
+                                IconButton(
+                                  icon: const Icon(
+                                    Icons.admin_panel_settings_outlined,
+                                  ),
+                                  tooltip: 'Transferir administración',
+                                  onPressed: () => unawaited(
+                                    _confirmTransferAdmin(context, m),
+                                  ),
+                                ),
+                              if ((activeGroup.isAdmin &&
                                       m.userId != currentUserId) ||
                                   (!activeGroup.isAdmin &&
-                                      m.userId == currentUserId)
-                              ? IconButton(
+                                      m.userId == currentUserId))
+                                IconButton(
                                   icon: const Icon(Icons.person_remove_rounded),
                                   tooltip: m.userId == currentUserId
                                       ? 'Salir del grupo'
@@ -308,8 +388,9 @@ class GroupManagementView extends StatelessWidget {
                                       m.userId == currentUserId,
                                     ),
                                   ),
-                                )
-                              : null,
+                                ),
+                            ],
+                          ),
                         ),
                     ],
                   ),
@@ -319,6 +400,59 @@ class GroupManagementView extends StatelessWidget {
           );
         },
       ),
+    );
+  }
+}
+
+class _RenameGroupDialog extends StatefulWidget {
+  const _RenameGroupDialog({required this.initialName});
+
+  final String initialName;
+
+  @override
+  State<_RenameGroupDialog> createState() => _RenameGroupDialogState();
+}
+
+class _RenameGroupDialogState extends State<_RenameGroupDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialName);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Renombrar grupo'),
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        maxLength: 80,
+        textInputAction: TextInputAction.done,
+        onSubmitted: (val) => Navigator.of(context).pop(val.trim()),
+        decoration: const InputDecoration(
+          labelText: 'Nombre del grupo familiar',
+          border: OutlineInputBorder(),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(_controller.text.trim()),
+          child: const Text('Guardar'),
+        ),
+      ],
     );
   }
 }
