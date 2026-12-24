@@ -2,6 +2,24 @@
 
 Todos los cambios relevantes de este proyecto se documentan aquí siguiendo [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y [Semantic Versioning](https://semver.org/lang/es/).
 
+## [0.5.1] - 2026-12-24
+
+### Corregido
+- **Pérdidas frecuentes de sesión (solicitudes continuas de login con Google):**
+  - El servicio en segundo plano tenía `autoRefreshToken: false` y llamaba a `recoverSession()` al caducar el `access_token` de 1 hora; internamente `gotrue` ejecutaba un cierre local (`sessionExpired`) y borraba el `refresh_token` válido de `SharedPreferences`.
+  - Ahora `SupabaseService.ensureFreshSession()` utiliza `setInitialSession()` para sesiones vigentes en disco y `refreshSession(refreshToken)` para renovarlas, coordina el refresco entre *isolates* con un bloqueo (`pincoche_auth_refresh_lock_ms`), tolera errores temporales de red (`AuthRetryableFetchException`), recupera tokens recién rotados en caso de colisión y bloquea `removePersistedSession()` desde el *isolate* secundario salvo cierre explícito del usuario.
+  - Al volver a primer plano (`onAppResumed()`), la interfaz sincroniza de nuevo la sesión con disco.
+- **Error `ACTIVITY_NOT_ATTACHED` en segundo plano:**
+  - `background_tracking_service.dart` evita llamar a `FlutterActivityRecognition.checkPermission()` sin `Activity` cuando el permiso ya está en caché y `MapViewModel.refreshPermissionState()` guarda dicho estado desde el primer arranque.
+- **Desbordamiento visual de `1.3 px` en confirmación de 3 vehículos:**
+  - `ParkingDisambiguationBanner` queda limitado a `56%` de la altura de pantalla con desplazamiento vertical (`SingleChildScrollView`).
+
+### Añadido
+- **Logs de diagnóstico de sesión y ciclo de vida:**
+  - Registro de eventos de autenticación (`initialSession`, `signedIn`, `signedOut` explícito vs involuntario, `tokenRefreshed`, `userUpdated`, errores de flujo y resultado del login con Google) sin exponer nunca tokens.
+  - Registro de arranque de la app (`App iniciada`), actualizaciones de versión (`App actualizada: vPrev -> vNew`) y transiciones a primer/segundo plano (`resumed` / `paused`).
+- **Tests:** pruebas unitarias de `decideSessionRecoveryAction` y prueba de compactación del banner de confirmación con 3 vehículos sin overflow.
+
 ## [0.5.0] - 2026-12-22
 
 ### Añadido

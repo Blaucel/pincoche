@@ -6,7 +6,7 @@ class AppConfig {
   const AppConfig._();
 
   static const String appName = 'pinCoche';
-  static const String defaultVersion = '0.5.0';
+  static const String defaultVersion = '0.5.1';
   static const String developerName = 'Blaucel';
   static const String githubReleasesUrl =
       'https://github.com/Blaucel/pincoche/releases/latest';

@@ -10,6 +10,7 @@ import 'data/repositories/demo_repositories.dart';
 import 'data/repositories/group_repository.dart';
 import 'data/repositories/parking_repository.dart';
 import 'data/services/auth_service.dart';
+import 'data/services/device_bridge_service.dart';
 import 'data/services/notification_service.dart';
 import 'data/services/supabase_service.dart';
 import 'data/services/tracking_storage_service.dart';
@@ -87,6 +88,7 @@ class _PinCocheAppState extends State<PinCocheApp> {
     }
     _authViewModel = AuthViewModel(
       authRepository: AuthRepository(authService: AuthService()),
+      storage: widget.storage,
     );
     final useDemoRepos = AppConfig.demoMode || !AppConfig.isSupabaseConfigured;
     _groupViewModel = GroupViewModel(
@@ -135,11 +137,32 @@ class _PinCocheAppState extends State<PinCocheApp> {
   }
 
   Future<void> _loadAppVersion() async {
+    var versionLabel = AppConfig.defaultVersion;
     try {
       final info = await PackageInfo.fromPlatform();
-      if (mounted && info.version.isNotEmpty) {
-        setState(() => _appVersion = info.version);
+      if (info.version.isNotEmpty) {
+        if (mounted) {
+          setState(() => _appVersion = info.version);
+        }
+        versionLabel = info.buildNumber.isNotEmpty
+            ? '${info.version}+${info.buildNumber}'
+            : info.version;
       }
+    } catch (_) {}
+
+    try {
+      final prev = await widget.storage.loadLastAppVersion();
+      final deviceLabel = await DeviceBridgeService().getDeviceLabel();
+      if (prev != null && prev.isNotEmpty && prev != versionLabel) {
+        await widget.storage.appendDebugLog(
+          'App actualizada: v$prev -> v$versionLabel ($deviceLabel).',
+        );
+      } else {
+        await widget.storage.appendDebugLog(
+          'App iniciada: pinCoche v$versionLabel ($deviceLabel).',
+        );
+      }
+      await widget.storage.saveLastAppVersion(versionLabel);
     } catch (_) {}
   }
 

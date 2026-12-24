@@ -152,7 +152,12 @@ class AuthService {
       } catch (_) {}
     }
     if (SupabaseService.isReady) {
-      await SupabaseService.client.auth.signOut();
+      SupabaseService.setExplicitSignOutInProgress(true);
+      try {
+        await SupabaseService.client.auth.signOut();
+      } finally {
+        SupabaseService.setExplicitSignOutInProgress(false);
+      }
     }
   }
 

@@ -6,15 +6,30 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/config/app_config.dart';
 import '../../../core/utils/error_formatter.dart';
 import '../../../data/repositories/auth_repository.dart';
+import '../../../data/services/tracking_storage_service.dart';
 
 /// ViewModel de autenticación y estado global de sesión.
 class AuthViewModel extends ChangeNotifier {
-  AuthViewModel({required this._authRepository}) {
+  AuthViewModel({
+    required this._authRepository,
+    this._storage,
+  }) {
     _user = _authRepository.currentUser;
-    _subscription = _authRepository.authStateChanges.listen((state) {
-      _user = state.session?.user;
-      notifyListeners();
-    });
+    _subscription = _authRepository.authStateChanges.listen(
+      (state) {
+        final prevUser = _user;
+        _user = state.session?.user;
+        unawaited(_logAuthEvent(state.event, state.session, prevUser));
+        notifyListeners();
+      },
+      onError: (Object error) {
+        unawaited(
+          _storage?.appendDebugLog(
+            'Auth (ui): error en flujo de sesión (${error.runtimeType}: $error).',
+          ),
+        );
+      },
+    );
     _webErrorSub = _authRepository.webSignInErrors.listen((error) {
       _errorMessage = ErrorFormatter.friendlyMessage(
         error,
@@ -36,9 +51,43 @@ class AuthViewModel extends ChangeNotifier {
   }
 
   final AuthRepository _authRepository;
+  final TrackingStorageService? _storage;
   StreamSubscription<AuthState>? _subscription;
   StreamSubscription<Object>? _webErrorSub;
   StreamSubscription<bool>? _webBusySub;
+
+  Future<void> _logAuthEvent(
+    AuthChangeEvent event,
+    Session? session,
+    User? previousUser,
+  ) async {
+    final store = _storage;
+    if (store == null) return;
+    final exp = session?.expiresAt;
+    final expLabel = exp == null
+        ? 'sin_sesion'
+        : 'expira en ~${(exp - (DateTime.now().millisecondsSinceEpoch ~/ 1000)) ~/ 60} min';
+    final detail = switch (event) {
+      AuthChangeEvent.initialSession =>
+        session != null
+            ? 'sesión inicial restaurada ($expLabel)'
+            : 'sin sesión guardada al arrancar',
+      AuthChangeEvent.signedIn =>
+        previousUser == null
+            ? 'inicio de sesión completado ($expLabel)'
+            : 'sesión renovada/confirmada ($expLabel)',
+      AuthChangeEvent.signedOut =>
+        _lastSignOutWasExplicit
+            ? 'cierre de sesión explícito por usuario'
+            : 'SESIÓN CERRADA AUTOMÁTICAMENTE (involuntario/expirada)',
+      AuthChangeEvent.tokenRefreshed => 'token de sesión renovado ($expLabel)',
+      AuthChangeEvent.userUpdated => 'perfil de usuario actualizado',
+      _ => event.name,
+    };
+    try {
+      await store.appendDebugLog('Auth (ui): $detail.');
+    } catch (_) {}
+  }
 
   User? _user;
   User? get user => _user;
@@ -98,11 +147,17 @@ class AuthViewModel extends ChangeNotifier {
     try {
       await _authRepository.signInWithGoogle();
       _user = _authRepository.currentUser;
+      try {
+        await _storage?.appendDebugLog('Auth (ui): login con Google iniciado correctamente.');
+      } catch (_) {}
     } catch (e) {
       _errorMessage = ErrorFormatter.friendlyMessage(
         e,
         fallback: 'No se pudo iniciar sesión con Google.',
       );
+      try {
+        await _storage?.appendDebugLog('Auth (ui): error al iniciar sesión con Google ($e).');
+      } catch (_) {}
     } finally {
       _isLoading = false;
       notifyListeners();

@@ -26,6 +26,7 @@ class TrackingStorageService {
   static const _kDeviceModelKey = 'pincoche_device_model';
   static const _kActivityPermGrantedKey = 'pincoche_activity_perm_granted';
   static const _kThemeModeKey = 'pincoche_theme_mode';
+  static const _kLastAppVersionKey = 'pincoche_last_app_version';
 
   static final RegExp _singleSyncLineRe = RegExp(
     r'^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\] Sincronización en segundo plano: (\d+) vehículos actualizados\.$',
@@ -317,6 +318,16 @@ class TrackingStorageService {
       _kThemeModeKey,
       (mode == 'light' || mode == 'dark') ? mode : 'system',
     );
+  }
+
+  Future<String?> loadLastAppVersion() async {
+    final prefs = await _prefs(reload: false);
+    return prefs.getString(_kLastAppVersionKey);
+  }
+
+  Future<void> saveLastAppVersion(String version) async {
+    final prefs = await _prefs(reload: false);
+    await prefs.setString(_kLastAppVersionKey, version);
   }
 
   Future<void> setDrivingWakeLock(bool active) async {

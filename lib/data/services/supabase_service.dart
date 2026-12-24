@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -5,13 +6,85 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../core/config/app_config.dart';
+import 'tracking_storage_service.dart';
 
-/// Almacenamiento de sesión Supabase que recarga `SharedPreferences` antes de leer,
-/// evitando colisiones de *refresh tokens* entre el *isolate* de UI y el de segundo plano.
+/// Acción recomendada al evaluar una sesión persistida en disco antes de usar Supabase.
+enum SessionRecoveryAction {
+  /// No hay sesión en disco.
+  none,
+
+  /// La sesión en disco tiene un `access_token` vigente (> 120 s restantes).
+  useDiskSession,
+
+  /// El `access_token` está caducado o próximo a caducar; toca refrescar con `refresh_token`.
+  refreshWithToken,
+
+  /// Otro *isolate* acaba de iniciar un refresco: esperar antes de reintentar.
+  waitForOtherIsolate,
+}
+
+/// Decisión pura (testeable) para coordinar sesiones Supabase entre UI y segundo plano
+/// sin provocar `signedOut` prematuro ni colisiones de *refresh tokens*.
+SessionRecoveryAction decideSessionRecoveryAction({
+  required String? diskAccessToken,
+  required String? diskRefreshToken,
+  required int? diskExpiresAtEpochSec,
+  required String? memoryAccessToken,
+  required int? memoryExpiresAtEpochSec,
+  required int nowEpochSec,
+  required bool isBackgroundIsolate,
+  required int refreshLockMs,
+  required int nowMs,
+}) {
+  final hasDiskToken = diskAccessToken != null && diskAccessToken.isNotEmpty;
+  final hasRefreshToken =
+      diskRefreshToken != null && diskRefreshToken.isNotEmpty;
+  if (!hasDiskToken && !hasRefreshToken) {
+    return SessionRecoveryAction.none;
+  }
+
+  final diskIsValid =
+      hasDiskToken &&
+      diskExpiresAtEpochSec != null &&
+      (diskExpiresAtEpochSec - nowEpochSec) > 120;
+  final diskIsNewerOrMissingInMem =
+      memoryAccessToken == null ||
+      (diskAccessToken != memoryAccessToken &&
+          (diskExpiresAtEpochSec ?? 0) >= (memoryExpiresAtEpochSec ?? 0));
+
+  if (diskIsValid && diskIsNewerOrMissingInMem) {
+    return SessionRecoveryAction.useDiskSession;
+  }
+
+  final memoryIsValid =
+      memoryAccessToken != null &&
+      memoryExpiresAtEpochSec != null &&
+      (memoryExpiresAtEpochSec - nowEpochSec) > 120;
+  if (memoryIsValid) {
+    return SessionRecoveryAction.none;
+  }
+
+  if (!hasRefreshToken) {
+    return SessionRecoveryAction.none;
+  }
+
+  if (isBackgroundIsolate && (nowMs - refreshLockMs) < 15000) {
+    return SessionRecoveryAction.waitForOtherIsolate;
+  }
+
+  return SessionRecoveryAction.refreshWithToken;
+}
+
+/// Almacenamiento de sesión Supabase que recarga `SharedPreferences` antes de leer
+/// y protege la sesión frente a borrados accidentales desde el *isolate* en segundo plano.
 class _ReloadingSharedPrefsLocalStorage extends LocalStorage {
-  _ReloadingSharedPrefsLocalStorage({required this.persistSessionKey});
+  _ReloadingSharedPrefsLocalStorage({
+    required this.persistSessionKey,
+    required this.protectAgainstBackgroundRemoval,
+  });
 
   final String persistSessionKey;
+  final bool Function() protectAgainstBackgroundRemoval;
   SharedPreferences? _prefs;
 
   Future<SharedPreferences> _getPrefs({bool reload = false}) async {
@@ -42,6 +115,9 @@ class _ReloadingSharedPrefsLocalStorage extends LocalStorage {
 
   @override
   Future<void> removePersistedSession() async {
+    if (protectAgainstBackgroundRemoval()) {
+      return;
+    }
     final prefs = await _getPrefs(reload: false);
     await prefs.remove(persistSessionKey);
   }
@@ -61,6 +137,8 @@ class SupabaseService {
   static const String _refreshLockKey = 'pincoche_auth_refresh_lock_ms';
   static bool _initialized = false;
   static bool _isBackgroundIsolate = false;
+  static bool _explicitSignOutInProgress = false;
+  static bool _refreshInFlight = false;
 
   static bool get isReady => _initialized && AppConfig.isSupabaseConfigured;
 
@@ -69,6 +147,11 @@ class SupabaseService {
   static String get _persistSessionKey {
     final host = Uri.parse(AppConfig.supabaseUrl).host;
     return 'sb-${host.split('.').first}-auth-token';
+  }
+
+  /// Permite que el almacenamiento autorice borrar la sesión solo durante un cierre explícito.
+  static void setExplicitSignOutInProgress(bool value) {
+    _explicitSignOutInProgress = value;
   }
 
   static Future<bool> initialize({bool isBackgroundIsolate = false}) async {
@@ -84,6 +167,8 @@ class SupabaseService {
             autoRefreshToken: !isBackgroundIsolate,
             localStorage: _ReloadingSharedPrefsLocalStorage(
               persistSessionKey: _persistSessionKey,
+              protectAgainstBackgroundRemoval: () =>
+                  _isBackgroundIsolate && !_explicitSignOutInProgress,
             ),
           );
 
@@ -96,12 +181,26 @@ class SupabaseService {
     return true;
   }
 
-  /// Sincroniza la sesión en memoria con el disco y renueva el token de forma
-  /// coordinada entre *isolates* para evitar invalidar *refresh tokens* rotativos.
-  static Future<bool> ensureFreshSession() async {
+  static Map<String, dynamic>? _decodeSessionMap(String raw) {
+    try {
+      final decoded = jsonDecode(raw);
+      return decoded is Map<String, dynamic> ? decoded : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Sincroniza la sesión con disco y renueva el token usando `refreshSession()`
+  /// (nunca `recoverSession()` en el isolate de fondo con `autoRefreshToken: false`,
+  /// ya que `gotrue` borraría la sesión al expirar el `access_token` de 1 hora).
+  static Future<bool> ensureFreshSession({
+    TrackingStorageService? storage,
+  }) async {
     if (!isReady) return false;
     if (kIsWeb) return client.auth.currentSession != null;
+    if (_refreshInFlight) return client.auth.currentSession != null;
 
+    final source = _isBackgroundIsolate ? 'bg' : 'ui';
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.reload();
@@ -110,53 +209,115 @@ class SupabaseService {
         return client.auth.currentSession != null;
       }
 
+      final decodedDisk = _decodeSessionMap(diskJson);
+      final diskAccessToken = decodedDisk?['access_token'] as String?;
+      final diskRefreshToken = decodedDisk?['refresh_token'] as String?;
+      final diskExpiresAt = (decodedDisk?['expires_at'] as num?)?.toInt();
       final current = client.auth.currentSession;
       final nowEpochSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-      Map<String, dynamic>? decodedDisk;
-      try {
-        final raw = jsonDecode(diskJson);
-        if (raw is Map<String, dynamic>) decodedDisk = raw;
-      } catch (_) {}
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final lockMs = prefs.getInt(_refreshLockKey) ?? 0;
 
-      final diskAccessToken = decodedDisk?['access_token'] as String?;
-      final diskExpiresAt = (decodedDisk?['expires_at'] as num?)?.toInt();
-      final memoryExpiresAt = current?.expiresAt;
-      final diskIsNewer =
-          diskAccessToken != null &&
-          diskAccessToken != current?.accessToken &&
-          (diskExpiresAt ?? 0) >= (memoryExpiresAt ?? 0);
+      final action = decideSessionRecoveryAction(
+        diskAccessToken: diskAccessToken,
+        diskRefreshToken: diskRefreshToken,
+        diskExpiresAtEpochSec: diskExpiresAt,
+        memoryAccessToken: current?.accessToken,
+        memoryExpiresAtEpochSec: current?.expiresAt,
+        nowEpochSec: nowEpochSec,
+        isBackgroundIsolate: _isBackgroundIsolate,
+        refreshLockMs: lockMs,
+        nowMs: nowMs,
+      );
 
-      if (current == null || diskIsNewer) {
-        if (diskExpiresAt != null && diskExpiresAt > nowEpochSec + 60) {
-          await client.auth.recoverSession(diskJson);
+      if (action == SessionRecoveryAction.waitForOtherIsolate) {
+        await Future<void>.delayed(const Duration(milliseconds: 1500));
+        await prefs.reload();
+        final freshRaw = prefs.getString(_persistSessionKey);
+        if (freshRaw == null || freshRaw.isEmpty) {
           return client.auth.currentSession != null;
         }
-      }
-
-      final active = client.auth.currentSession;
-      final activeExpiresAt = active?.expiresAt ?? diskExpiresAt;
-      final needsRefresh =
-          active == null ||
-          activeExpiresAt == null ||
-          (activeExpiresAt - nowEpochSec) <= 120;
-
-      if (!needsRefresh) return true;
-
-      final lockMs = prefs.getInt(_refreshLockKey) ?? 0;
-      final nowMs = DateTime.now().millisecondsSinceEpoch;
-      if (_isBackgroundIsolate && (nowMs - lockMs) < 15000) {
-        // Otro isolate acaba de iniciar un refresco: esperar y releer sin colisionar.
+        final freshDisk = _decodeSessionMap(freshRaw);
+        final freshAccess = freshDisk?['access_token'] as String?;
+        final freshExpires = (freshDisk?['expires_at'] as num?)?.toInt();
+        final freshNowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        if (freshAccess != null &&
+            freshExpires != null &&
+            (freshExpires - freshNowSec) > 120) {
+          await client.auth.setInitialSession(freshRaw);
+          await storage?.appendDebugLog(
+            'Auth ($source): sesión actualizada desde otro isolate.',
+          );
+          return true;
+        }
         return client.auth.currentSession != null;
       }
 
+      if (action == SessionRecoveryAction.useDiskSession) {
+        await client.auth.setInitialSession(diskJson);
+        await storage?.appendDebugLog(
+          'Auth ($source): sesión vigente recuperada desde disco.',
+        );
+        return client.auth.currentSession != null;
+      }
+
+      if (action == SessionRecoveryAction.none) {
+        return client.auth.currentSession != null;
+      }
+
+      // action == SessionRecoveryAction.refreshWithToken
+      _refreshInFlight = true;
       await prefs.setInt(_refreshLockKey, nowMs);
       try {
-        await client.auth.recoverSession(diskJson);
-      } catch (_) {
-        // Si falló por red temporal, conservamos sesión en disco sin expulsar.
+        final response = await client.auth.refreshSession(diskRefreshToken);
+        final newExp = response.session?.expiresAt;
+        final minsLeft = newExp == null
+            ? '?'
+            : ((newExp - (DateTime.now().millisecondsSinceEpoch ~/ 1000)) ~/ 60)
+                  .toString();
+        await storage?.appendDebugLog(
+          'Auth ($source): token renovado correctamente (expira en ~$minsLeft min).',
+        );
+        return response.session != null;
+      } on AuthRetryableFetchException catch (e) {
+        await storage?.appendDebugLog(
+          'Auth ($source): renovación pospuesta por red (${e.message}).',
+        );
+        return client.auth.currentSession != null;
+      } on AuthException catch (e) {
+        // Si el otro isolate rotó el refresh_token justo antes, recuperar la nueva sesión del disco.
+        await Future<void>.delayed(const Duration(milliseconds: 900));
+        await prefs.reload();
+        final afterRaw = prefs.getString(_persistSessionKey);
+        if (afterRaw != null && afterRaw.isNotEmpty) {
+          final afterDisk = _decodeSessionMap(afterRaw);
+          final afterRefresh = afterDisk?['refresh_token'] as String?;
+          final afterAccess = afterDisk?['access_token'] as String?;
+          final afterExp = (afterDisk?['expires_at'] as num?)?.toInt();
+          final afterNowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+          if (afterRefresh != null &&
+              afterRefresh != diskRefreshToken &&
+              afterAccess != null &&
+              afterExp != null &&
+              (afterExp - afterNowSec) > 60) {
+            await client.auth.setInitialSession(afterRaw);
+            await storage?.appendDebugLog(
+              'Auth ($source): colisión evitada, recuperado token nuevo desde disco.',
+            );
+            return true;
+          }
+        }
+        await storage?.appendDebugLog(
+          'Auth ($source): fallo al renovar token (code=${e.code ?? 'unknown'}, msg=${e.message}).',
+        );
+        return client.auth.currentSession != null;
+      } finally {
+        _refreshInFlight = false;
       }
-      return client.auth.currentSession != null;
-    } catch (_) {
+    } catch (e) {
+      await storage?.appendDebugLog(
+        'Auth ($source): error inesperado sincronizando sesión ($e).',
+      );
       return client.auth.currentSession != null;
     }
   }

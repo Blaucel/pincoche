@@ -329,7 +329,8 @@ class NotificationService {
     );
 
     final ready = await SupabaseService.initialize(isBackgroundIsolate: true);
-    final hasSession = ready && await SupabaseService.ensureFreshSession();
+    final hasSession =
+        ready && await SupabaseService.ensureFreshSession(storage: storage);
     if (!hasSession || SupabaseService.client.auth.currentUser == null) {
       if (AppConfig.demoMode) {
         await _notifyBackgroundConfirmationResolved(storage);

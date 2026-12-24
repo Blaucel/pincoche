@@ -208,7 +208,7 @@ Future<void> onBackgroundTrackingStart(ServiceInstance service) async {
       } catch (_) {}
     }
     if (!supabaseReady) return false;
-    return await SupabaseService.ensureFreshSession();
+    return await SupabaseService.ensureFreshSession(storage: storage);
   }
 
   if (await storage.isPaused()) {
@@ -912,23 +912,23 @@ Future<void> onBackgroundTrackingStart(ServiceInstance service) async {
   });
 
   var activityPermGranted = await storage.isActivityRecognitionGranted();
-  try {
-    final perm = await ar.FlutterActivityRecognition.instance.checkPermission();
-    activityPermLabel = perm.name;
-    if (perm == ar.ActivityPermission.GRANTED) {
-      activityPermGranted = true;
-      await storage.setActivityRecognitionGranted(true);
-    } else if (perm == ar.ActivityPermission.PERMANENTLY_DENIED ||
-        perm == ar.ActivityPermission.DENIED) {
-      activityPermGranted = false;
-      await storage.setActivityRecognitionGranted(false);
+  if (activityPermGranted) {
+    activityPermLabel = 'granted(cached)';
+  } else {
+    try {
+      final perm = await ar.FlutterActivityRecognition.instance.checkPermission();
+      activityPermLabel = perm.name;
+      if (perm == ar.ActivityPermission.GRANTED) {
+        activityPermGranted = true;
+        await storage.setActivityRecognitionGranted(true);
+      } else if (perm == ar.ActivityPermission.PERMANENTLY_DENIED ||
+          perm == ar.ActivityPermission.DENIED) {
+        activityPermGranted = false;
+        await storage.setActivityRecognitionGranted(false);
+      }
+    } catch (_) {
+      activityPermLabel = 'pending_ui_check';
     }
-  } catch (e) {
-    activityPermLabel =
-        activityPermGranted ? 'granted(cached)' : 'unavailable';
-    await storage.appendDebugLog(
-      'ActivityRecognition checkPermission falló en segundo plano ($activityPermLabel): $e',
-    );
   }
 
   if (activityPermGranted) {

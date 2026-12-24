@@ -14,6 +14,7 @@ import '../../../data/repositories/parking_repository.dart';
 import '../../../data/services/device_bridge_service.dart';
 import '../../../data/services/notification_service.dart';
 import '../../../data/services/reverse_geocoding_service.dart';
+import '../../../data/services/supabase_service.dart';
 import '../../../data/services/tracking_storage_service.dart';
 import '../../../data/services/walking_route_service.dart';
 import '../../../domain/models/device_permissions_status.dart';
@@ -705,6 +706,9 @@ class MapViewModel extends ChangeNotifier {
   }
 
   Future<void> onAppResumed() async {
+    if (!isDemoMode && !kIsWeb) {
+      await SupabaseService.ensureFreshSession(storage: _storage);
+    }
     await refreshPermissionState();
     _pendingConfirmation = await _storage.loadPendingConfirmation();
     if (!_isPaused && _hasLocationPermission) {
@@ -831,6 +835,13 @@ class MapViewModel extends ChangeNotifier {
         isWebOrDemo: true,
       );
     } else if (!kIsWeb && !_isPaused && _hasLocationPermission) {
+      try {
+        final act =
+            await ar.FlutterActivityRecognition.instance.checkPermission();
+        await _storage.setActivityRecognitionGranted(
+          act == ar.ActivityPermission.GRANTED,
+        );
+      } catch (_) {}
       _isBackgroundTrackingActive = await _trackingService.isRunning();
       unawaited(refreshPermissionsDiagnostics());
     } else {

@@ -130,7 +130,10 @@ class _MapHomeViewState extends State<MapHomeView>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      unawaited(widget.storage.appendDebugLog('App: en primer plano (resumed).'));
       unawaited(widget.viewModel.onAppResumed());
+    } else if (state == AppLifecycleState.paused) {
+      unawaited(widget.storage.appendDebugLog('App: pasa a segundo plano (paused).'));
     }
   }
 
@@ -1443,15 +1446,23 @@ class _MapHomeViewState extends State<MapHomeView>
                     if (pendingConf != null && !_isPickingLocation)
                       Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 12),
-                        child: ParkingDisambiguationBanner(
-                          confirmation: pendingConf,
-                          onSelectVehicle:
-                              widget.viewModel.resolvePendingConfirmation,
-                          onDismiss:
-                              widget.viewModel.dismissPendingConfirmation,
-                          onFocusLocation:
-                              widget.viewModel.focusPendingConfirmation,
-                          onAdjustLocation: _startAdjustPendingLocationPicker,
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxHeight: MediaQuery.sizeOf(context).height * 0.56,
+                          ),
+                          child: SingleChildScrollView(
+                            child: ParkingDisambiguationBanner(
+                              confirmation: pendingConf,
+                              onSelectVehicle:
+                                  widget.viewModel.resolvePendingConfirmation,
+                              onDismiss:
+                                  widget.viewModel.dismissPendingConfirmation,
+                              onFocusLocation:
+                                  widget.viewModel.focusPendingConfirmation,
+                              onAdjustLocation:
+                                  _startAdjustPendingLocationPicker,
+                            ),
+                          ),
                         ),
                       ),
                     Padding(
