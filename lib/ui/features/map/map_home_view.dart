@@ -1445,10 +1445,10 @@ class _MapHomeViewState extends State<MapHomeView>
                     const Spacer(),
                     if (pendingConf != null && !_isPickingLocation)
                       Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        padding: const EdgeInsets.fromLTRB(12, 8, 12, 38),
                         child: ConstrainedBox(
                           constraints: BoxConstraints(
-                            maxHeight: MediaQuery.sizeOf(context).height * 0.56,
+                            maxHeight: MediaQuery.sizeOf(context).height * 0.65,
                           ),
                           child: SingleChildScrollView(
                             child: ParkingDisambiguationBanner(
@@ -1464,71 +1464,74 @@ class _MapHomeViewState extends State<MapHomeView>
                             ),
                           ),
                         ),
-                      ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 38),
-                      child: _isPickingLocation
-                          ? _MapPickerConfirmCard(
-                              vehicleName:
-                                  (_pickingForVehicle ?? selected)?.name ??
-                                  'tu coche',
-                              center: _pickedMapCenter,
-                              isBusy: widget.viewModel.isBusy,
-                              onCancel: () {
-                                setState(() {
-                                  _isPickingLocation = false;
-                                  _isAdjustingPending = false;
-                                  _pickingForVehicle = null;
-                                  _pickedMapCenter = null;
-                                });
-                                _syncPulseAnimation();
-                              },
-                              onConfirm: () =>
-                                  unawaited(_confirmPickedMapLocation()),
-                            )
-                          : (widget.viewModel.activeRoute != null
-                                ? ActiveRouteCard(
-                                    route: widget.viewModel.activeRoute!,
-                                    onClose: widget.viewModel.clearActiveRoute,
-                                    onShowSteps: () => _openWalkingStepsSheet(
-                                      widget.viewModel.activeRoute!,
-                                    ),
-                                    onFocusRoute:
-                                        widget.viewModel.focusActiveRoute,
-                                  )
-                                : VehicleBottomCard(
-                                    selected: selected,
-                                    latest: latest,
-                                    parkedTimeLabel: latest == null
-                                        ? null
-                                        : _formatParkedTime(latest.parkedAt),
-                                    distanceMeters: distance,
-                                    isBusy: widget.viewModel.isBusy,
-                                    isCalculatingRoute:
-                                        widget.viewModel.isCalculatingRoute,
-                                    onFocusVehicle: selected == null
-                                        ? null
-                                        : () => unawaited(
-                                              widget.viewModel
-                                                  .selectVehicle(selected),
-                                            ),
-                                    onOpenHistory: selected == null
-                                        ? null
-                                        : () => _openHistorySheet(selected),
-                                    onManualPark: selected == null
-                                        ? null
-                                        : () => unawaited(
-                                              _openManualParkOptions(
-                                                selected,
-                                                confirmOverwriteIfGps:
-                                                    latest != null,
+                      )
+                    else
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 8, 12, 38),
+                        child: _isPickingLocation
+                            ? _MapPickerConfirmCard(
+                                vehicleName:
+                                    (_pickingForVehicle ?? selected)?.name ??
+                                    'tu coche',
+                                center: _pickedMapCenter,
+                                isBusy: widget.viewModel.isBusy,
+                                onCancel: () {
+                                  setState(() {
+                                    _isPickingLocation = false;
+                                    _isAdjustingPending = false;
+                                    _pickingForVehicle = null;
+                                    _pickedMapCenter = null;
+                                  });
+                                  _syncPulseAnimation();
+                                },
+                                onConfirm: () =>
+                                    unawaited(_confirmPickedMapLocation()),
+                              )
+                            : (widget.viewModel.activeRoute != null
+                                  ? ActiveRouteCard(
+                                      route: widget.viewModel.activeRoute!,
+                                      onClose:
+                                          widget.viewModel.clearActiveRoute,
+                                      onShowSteps: () => _openWalkingStepsSheet(
+                                        widget.viewModel.activeRoute!,
+                                      ),
+                                      onFocusRoute:
+                                          widget.viewModel.focusActiveRoute,
+                                    )
+                                  : VehicleBottomCard(
+                                      selected: selected,
+                                      latest: latest,
+                                      parkedTimeLabel: latest == null
+                                          ? null
+                                          : _formatParkedTime(latest.parkedAt),
+                                      distanceMeters: distance,
+                                      isBusy: widget.viewModel.isBusy,
+                                      isCalculatingRoute:
+                                          widget.viewModel.isCalculatingRoute,
+                                      onFocusVehicle: selected == null
+                                          ? null
+                                          : () => unawaited(
+                                                widget.viewModel
+                                                    .selectVehicle(selected),
                                               ),
-                                            ),
-                                    onStartRoute: widget.viewModel
-                                        .startWalkingRouteToSelectedVehicle,
-                                    onAddVehicle: widget.onOpenGroupManagement,
-                                  )),
-                    ),
+                                      onOpenHistory: selected == null
+                                          ? null
+                                          : () => _openHistorySheet(selected),
+                                      onManualPark: selected == null
+                                          ? null
+                                          : () => unawaited(
+                                                _openManualParkOptions(
+                                                  selected,
+                                                  confirmOverwriteIfGps:
+                                                      latest != null,
+                                                ),
+                                              ),
+                                      onStartRoute: widget.viewModel
+                                          .startWalkingRouteToSelectedVehicle,
+                                      onAddVehicle:
+                                          widget.onOpenGroupManagement,
+                                    )),
+                      ),
                   ],
                 ),
               ),

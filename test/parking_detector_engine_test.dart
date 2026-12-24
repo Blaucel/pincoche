@@ -973,6 +973,79 @@ void main() {
       expect(conf.latitude, closeTo(crispLat, 1e-6));
       expect(conf.accuracyM, 4.0);
     });
+
+    test('blocks coarse ±100 m and ±50 m spikes in nearVehicle from starting driving without IN_VEHICLE', () {
+      final engine = ParkingDetectorEngine();
+      final vehicles = [
+        const VehicleSnapshot(
+          id: 'car-1',
+          name: 'Toyota Auris',
+          colorHex: '#111827',
+          lastLatitude: 39.51400,
+          lastLongitude: 2.75200,
+        ),
+      ];
+
+      // Entra en nearVehicle con fijación de ahorro de energía (±80 m, quieto)
+      engine.processSample(
+        sample: sampleAt(
+          lat: 39.51430,
+          lon: 2.75200,
+          speedMps: 0.0,
+          secondsOffset: 0,
+          accuracyM: 80.0,
+        ),
+        vehicles: vehicles,
+      );
+      expect(engine.state, ParkingTrackerState.nearVehicle);
+
+      // Picos falsos de velocidad cerca de casa con ±100 m y ±50 m (act=unknown)
+      engine.processSample(
+        sample: sampleAt(
+          lat: 39.51470,
+          lon: 2.75200,
+          speedMps: 8.0,
+          secondsOffset: 10,
+          accuracyM: 100.0,
+        ),
+        vehicles: vehicles,
+      );
+      engine.processSample(
+        sample: sampleAt(
+          lat: 39.51480,
+          lon: 2.75200,
+          speedMps: 6.5,
+          secondsOffset: 25,
+          accuracyM: 50.0,
+        ),
+        vehicles: vehicles,
+      );
+      expect(engine.state, ParkingTrackerState.nearVehicle);
+
+      // Con precisión GPS real (<= 35 m) sostenida sí entra en driving
+      engine.processSample(
+        sample: sampleAt(
+          lat: 39.51460,
+          lon: 2.75200,
+          speedMps: 5.5,
+          secondsOffset: 40,
+          accuracyM: 8.0,
+        ),
+        vehicles: vehicles,
+      );
+      expect(engine.state, ParkingTrackerState.nearVehicle);
+      engine.processSample(
+        sample: sampleAt(
+          lat: 39.51550,
+          lon: 2.75200,
+          speedMps: 6.8,
+          secondsOffset: 54,
+          accuracyM: 6.0,
+        ),
+        vehicles: vehicles,
+      );
+      expect(engine.state, ParkingTrackerState.driving);
+    });
   });
 
   group('GroupInvite QR parsing', () {

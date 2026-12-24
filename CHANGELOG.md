@@ -2,6 +2,15 @@
 
 Todos los cambios relevantes de este proyecto se documentan aquí siguiendo [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y [Semantic Versioning](https://semver.org/lang/es/).
 
+## [0.5.2] - 2026-12-24
+
+### Mejorado
+- **Umbral de precisión GPS endurecido para iniciar `driving`:**
+  - Nuevo límite `maxDrivingStartAccuracyM = 35.0` en `ParkingDetectorConfig` para la transición `nearVehicle -> driving`, evitando falsos arranques cerca de casa provocados por picos de velocidad con precisión pobre (`±100 m` o `±50 m` y `act=unknown`).
+  - `nearVehicle` ya no abre la ventana de conducción ni acepta muestras imprecisas mediante la excepción `maxIdleAccuracyM`, manteniendo la compatibilidad con el despertar al salir de garaje cuando `ActivityRecognition` confirma `IN_VEHICLE`.
+- **Modal de confirmación más limpio:**
+  - Mientras está visible el aviso de confirmación de aparcamiento (1, 2 o varios vehículos, real o de prueba), se oculta la tarjeta inferior de ubicación/ruta del vehículo para dejar más espacio al mapa y al propio modal, recuperándola automáticamente al confirmar, descartar o ajustar el punto.
+
 ## [0.5.1] - 2026-12-24
 
 ### Corregido

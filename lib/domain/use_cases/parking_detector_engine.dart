@@ -7,6 +7,7 @@ class ParkingDetectorConfig {
     this.maxIdleAccuracyM = 150.0,
     this.maxGarageWakeAccuracyM = 250.0,
     this.maxPrecisionAccuracyM = 60.0,
+    this.maxDrivingStartAccuracyM = 35.0,
     this.nearVehicleRadiusM = 110.0,
     this.garageWakeRadiusM = 350.0,
     this.leaveNearRadiusM = 190.0,
@@ -37,6 +38,7 @@ class ParkingDetectorConfig {
   final double maxIdleAccuracyM;
   final double maxGarageWakeAccuracyM;
   final double maxPrecisionAccuracyM;
+  final double maxDrivingStartAccuracyM;
   final double nearVehicleRadiusM;
   final double garageWakeRadiusM;
   final double leaveNearRadiusM;
@@ -191,10 +193,13 @@ class ParkingDetectorEngine {
         return const TrackerNoEffect();
 
       case ParkingTrackerState.nearVehicle:
+        final accurateToStartDriving =
+            sample.accuracyM <= config.maxDrivingStartAccuracyM;
         final isDrivingSpeed =
-            effectiveSpeed >= config.urbanDrivingMinSpeedMps ||
-            (motionHint == MotionHint.inVehicle &&
-                effectiveSpeed >= config.trafficResumeSpeedMps);
+            accurateToStartDriving &&
+            (effectiveSpeed >= config.urbanDrivingMinSpeedMps ||
+                (motionHint == MotionHint.inVehicle &&
+                    effectiveSpeed >= config.trafficResumeSpeedMps));
 
         if (isDrivingSpeed) {
           _drivingWindowStart ??= sample.timestamp;
@@ -529,10 +534,15 @@ class ParkingDetectorEngine {
     _state = ParkingTrackerState.nearVehicle;
     _candidateVehicles = candidates;
     _nearAnchor = sample;
-    final movingFast =
-        effectiveSpeed >= config.urbanDrivingMinSpeedMps ||
+    final canOpenDrivingWindow =
+        sample.accuracyM <= config.maxDrivingStartAccuracyM ||
         (motionHint == MotionHint.inVehicle &&
-            effectiveSpeed >= config.trafficResumeSpeedMps);
+            effectiveSpeed >= config.drivingStartSpeedMps);
+    final movingFast =
+        canOpenDrivingWindow &&
+        (effectiveSpeed >= config.urbanDrivingMinSpeedMps ||
+            (motionHint == MotionHint.inVehicle &&
+                effectiveSpeed >= config.trafficResumeSpeedMps));
     _drivingWindowStart = movingFast ? sample.timestamp : null;
     _lastFastNearSampleAt = movingFast ? sample.timestamp : null;
     _accumulatedDrivingSeconds = 0;
@@ -616,8 +626,7 @@ class ParkingDetectorEngine {
     if (sample.accuracyM <= config.maxPrecisionAccuracyM) {
       return true;
     }
-    return (_state == ParkingTrackerState.nearVehicle ||
-            _state == ParkingTrackerState.driving) &&
+    return _state == ParkingTrackerState.driving &&
         sample.accuracyM <= config.maxIdleAccuracyM &&
         (motionHint == MotionHint.inVehicle ||
             effectiveSpeed >= config.drivingStartSpeedMps);
